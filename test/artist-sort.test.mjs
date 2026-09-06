@@ -155,3 +155,13 @@ test('disabling artist sorting keeps the original playlist order', () => {
 
   assert.deepEqual(orderedIds, [1, 2]);
 });
+
+test('structured artist identities distinguish same names and group reordered collaborations', () => {
+  const items = [
+    { id: '1', artist: 'A/B', artists: [{ id: '10', name: 'A' }, { id: '20', name: 'B' }] },
+    { id: '2', artist: 'A', artists: [{ id: '30', name: 'A' }] },
+    { id: '3', artist: 'B/A', artists: [{ id: '20', name: 'B' }, { id: '10', name: 'A' }] }
+  ];
+  const result = sortSongsByArtist(items, { sortArtistsByName: false });
+  assert.deepEqual(result.map(item => item.id), ['1', '3', '2']);
+});

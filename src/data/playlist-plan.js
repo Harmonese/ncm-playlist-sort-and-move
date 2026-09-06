@@ -181,7 +181,7 @@ export function resolveSortConfig(command, settings = {}) {
   const date = mergeDateSortConfig(settings.date, options);
 
   if (command?.key === 'title') return { title };
-  if (command?.key === 'date') return { date };
+  if (command?.key === 'date') return { date, title };
   if (command?.key === 'artist') {
     const artist = {
       ...normalizeArtistSortConfig(settings.artist),
@@ -219,14 +219,15 @@ export function sortSongRange(plan, command, sortConfig) {
     throw createPlaylistScriptError('排序配置无效');
   }
 
-  const selectedItems = plan.items.slice(start - 1, end);
+  const selectedItems = plan.items.slice(start - 1, end)
+    .map((item, index) => ({ ...item, originalIndex: start - 1 + index }));
   let orderedItems;
   if (command.key === 'title') {
     orderedItems = stableSort(selectedItems, createTitleComparator(sortConfig.title));
   } else if (command.key === 'date') {
     orderedItems = stableSort(
       selectedItems,
-      cmpByDate(sortConfig.date.descending, sortConfig.date)
+      cmpByDate(sortConfig.date.descending, sortConfig.date, sortConfig.title)
     );
   } else if (command.key === 'artist') {
     orderedItems = sortSongsByArtist(

@@ -63,6 +63,7 @@ export function installStyles() {
     }
 
     .ncm-sort-popup .swal2-confirm,
+    .ncm-sort-popup .swal2-deny,
     .ncm-sort-popup .swal2-cancel {
       min-width: 92px;
       min-height: 40px;
@@ -86,11 +87,13 @@ export function installStyles() {
       background: #256860 !important;
     }
 
+    .ncm-sort-popup .swal2-deny,
     .ncm-sort-popup .swal2-cancel {
       background: #eef1f2 !important;
       color: #465257 !important;
     }
 
+    .ncm-sort-popup .swal2-deny:hover,
     .ncm-sort-popup .swal2-cancel:hover {
       background: #e1e6e8 !important;
     }
@@ -616,7 +619,7 @@ export function installStyles() {
       max-height: min(58vh, 520px);
       overflow-y: auto;
       margin: 0 0 14px;
-      padding: 13px 14px;
+      padding: 18px 14px 13px;
       border: 1px solid #dce8e5;
       border-radius: 8px;
       background: #f7fbfa;
@@ -626,10 +629,15 @@ export function installStyles() {
     }
 
     .ncm-sort-script-manual-title {
-      margin-bottom: 8px;
+      margin: 13px 0 4px;
       color: #263238;
       font-size: 13px;
       font-weight: 700;
+      line-height: 1.35;
+    }
+
+    .ncm-sort-script-manual > .ncm-sort-script-manual-title:first-child {
+      margin-top: 0;
     }
 
     .ncm-sort-script-manual-grid {
@@ -686,7 +694,7 @@ export function installStyles() {
 
     .ncm-sort-script-columns {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr);
       gap: 14px;
       text-align: left;
     }
@@ -1238,7 +1246,72 @@ export function installStyles() {
       font-size: 13px !important;
     }
 
+    .ncm-editor-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0;
+    }
+    .ncm-editor-toolbar button, .ncm-editor-toolbar select,
+    .ncm-sort-script-command-actions button, #playlist-script-command-append {
+      border: 1px solid #cbded9; border-radius: 6px; padding: 6px 10px;
+      background: #f3f8f6; color: #285e57; cursor: pointer; font: inherit;
+    }
+    .ncm-editor-toolbar button:disabled, .ncm-sort-script-editor button:disabled { opacity: .45; cursor: default; }
+    .ncm-editor-toolbar input, #ncm-change-filter {
+      border: 1px solid #cbded9; padding: 7px; border-radius: 6px; min-width: 0;
+    }
+    #playlist-search { flex: 1; }
+    #playlist-jump { width: 90px; }
+    #playlist-move-target { width: 190px; }
+    .ncm-editor-song-list { list-style: none; padding: 0; margin: 0; }
+    .ncm-editor-index { min-width: 36px; text-align: right; }
+    .ncm-sort-script-editor .ncm-sort-script-live-preview { min-height: 200px; max-height: 38vh; }
+    .ncm-sort-script-preview-group:focus-visible { outline: 2px solid #347b73; outline-offset: -2px; }
+    .ncm-change-rows { max-height: 45vh; overflow: auto; text-align: left; }
+    .ncm-change-row { padding: 8px 0; border-bottom: 1px solid #e0e8e5; }
+    .ncm-change-row small { color: #6c787d; }
+
+    /* Shared controls for the editor, recovery and transfer workflows. */
+    .ncm-sort-popup *, .ncm-sort-popup *::before, .ncm-sort-popup *::after { box-sizing: border-box; }
+    .ncm-sort-popup .swal2-html-container { min-width: 0; text-align: left; }
+    .ncm-sort-popup p, .ncm-change-row { overflow-wrap: anywhere; }
+    .ncm-sort-popup button:focus-visible, .ncm-sort-popup select:focus-visible, .ncm-sort-popup input:focus-visible {
+      outline: 2px solid #347b73; outline-offset: 2px;
+    }
+    .ncm-sort-popup button:disabled { opacity: .5; cursor: default; }
+    .ncm-sort-script-warning:empty, #playlist-data-quality:empty, #manual-error:empty { display: none; }
+    .ncm-sort-script-live-summary { display: block; line-height: 1.7; }
+    .ncm-sort-script-manual-button { position: static; margin: 0 0 10px auto; display: flex; }
+    .ncm-sort-script-command-heading, .ncm-sort-script-command-actions { flex-wrap: wrap; }
+    .ncm-editor-toolbar > *, .ncm-sort-script-command-actions > * { max-width: 100%; }
+    .ncm-editor-toolbar input, .ncm-editor-toolbar select { font: inherit; }
+    .ncm-editor-sort-options { border-top: 1px solid #e0e8e5; padding-top: 10px; }
+    .ncm-editor-sort-options small { flex-basis: 100%; color: #626f74; }
+    .ncm-empty-state { padding: 18px 10px; color: #626f74; }
+    .ncm-form-grid { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ncm-form-grid label { display: grid; min-width: 0; gap: 6px; font-weight: 600; }
+    .ncm-form-grid .ncm-full-width { grid-column: 1 / -1; }
+    .ncm-form-grid input, .ncm-form-grid select, #playlist-duplicate-policy {
+      width: 100%; min-width: 0; max-width: 100%; min-height: 38px; padding: 7px 9px;
+      border: 1px solid #cbded9; border-radius: 6px; background: #fff; color: #344146; font: inherit;
+    }
+    .ncm-form-grid small, .ncm-form-note { font-weight: normal; color: #626f74; font-size: 12px; }
+    .ncm-form-note { margin-top: 10px !important; }
+    #ncm-change-filter { width: 100%; margin: 12px 0; font: inherit; }
+    .ncm-change-row[data-kind="删除"] { border-left: 3px solid #bc4949; padding-left: 10px; }
+    .ncm-change-row[data-kind="新增"] { border-left: 3px solid #2f7d75; padding-left: 10px; }
+    .ncm-change-row small { display: block; }
+    .ncm-change-row { overflow-wrap: anywhere; }
+    #manual-error { color: #a83e3e; }
+    #playlist-move-target, #manual-source, #manual-target { flex: 1 1 150px; width: auto; }
+    .ncm-sort-popup .swal2-deny { min-height: 40px; border-radius: 8px; background: #eef1f2; color: #465257; }
+
     @media (max-width: 520px) {
+      .ncm-form-grid { grid-template-columns: minmax(0, 1fr); }
+      #playlist-search { flex: 1 1 100%; }
+      .ncm-sort-script-command-actions { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; }
+      .ncm-sort-script-command-actions button { width: 100%; min-height: 38px; }
+      .ncm-sort-script-manual-grid { grid-template-columns: minmax(0, 1fr); }
+      .ncm-sort-script-manual-grid code { overflow-wrap: anywhere; }
+
       .ncm-sort-popup {
         width: calc(100vw - 24px) !important;
         padding: 22px 18px 18px !important;
@@ -1299,7 +1372,8 @@ export function installStyles() {
       }
 
       .ncm-sort-popup .swal2-confirm,
-      .ncm-sort-popup .swal2-cancel {
+      .ncm-sort-popup .swal2-deny,
+    .ncm-sort-popup .swal2-cancel {
         flex: 1 1 120px;
       }
     }

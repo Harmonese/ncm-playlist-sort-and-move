@@ -17,63 +17,7 @@ function installGreaseMonkeyStubs() {
   };
 }
 
-function installSweetAlertStub() {
-  let activeDialog = null;
-
-  const removeDialog = () => {
-    activeDialog?.remove();
-    activeDialog = null;
-  };
-
-  globalThis.Swal = {
-    fire(options) {
-      removeDialog();
-      const dialog = document.createElement('section');
-      dialog.id = 'test-swal-dialog';
-      dialog.className = options.customClass?.popup || '';
-      dialog.innerHTML = `
-        <h2>${options.title || ''}</h2>
-        <div class="swal2-html-container">${options.html || ''}</div>
-        <div class="test-swal-actions">
-          ${options.showCancelButton ? '<button id="test-cancel" type="button">取消</button>' : ''}
-          ${options.showConfirmButton ? '<button id="test-confirm" type="button">确认</button>' : ''}
-        </div>
-        <div id="test-validation-message" role="alert"></div>
-      `;
-      document.body.appendChild(dialog);
-      activeDialog = dialog;
-      options.didOpen?.();
-
-      return new Promise((resolve) => {
-        const finish = (result) => {
-          removeDialog();
-          resolve(result);
-        };
-
-        dialog.querySelector('#test-cancel')?.addEventListener('click', () => {
-          finish({ isConfirmed: false, isDismissed: true });
-        });
-        dialog.querySelector('#test-confirm')?.addEventListener('click', async () => {
-          const value = options.preConfirm ? await options.preConfirm() : undefined;
-          if (value === false) return;
-          finish({ isConfirmed: true, isDismissed: false, value });
-        });
-      });
-    },
-
-    showValidationMessage(message) {
-      const validation = document.querySelector('#test-validation-message');
-      if (validation) validation.textContent = message;
-    },
-
-    close() {
-      removeDialog();
-    }
-  };
-}
-
 installGreaseMonkeyStubs();
-installSweetAlertStub();
 
 function getSongItems(ids) {
   return ids.map(id => songMap.get(String(id)) || {
@@ -116,6 +60,7 @@ const [
 installStyles();
 
 async function resolveSongItems(ids) {
+  if (ids.some(id => globalThis.__invalidIds?.includes(String(id)))) throw new Error("歌曲详情不完整");
   return getSongItems(ids);
 }
 
@@ -136,6 +81,7 @@ async function fetchAlbum(albumId) {
 }
 
 async function resolveCommand(command, plan) {
+  if (globalThis.__pauseCommand) await new Promise(resolve => { globalThis.__releaseCommand = resolve; });
   if (command.type !== 'sort') {
     return resolvePlanCommand(command, { fetchAlbum });
   }
@@ -144,14 +90,16 @@ async function resolveCommand(command, plan) {
   return resolvePlanCommand(command, { sortConfig, sortItems, fetchAlbum });
 }
 
-globalThis.openPlaylistScriptDialog = () => {
-  const dialogPromise = showPlaylistScriptDialog(initialScript, {
+globalThis.openPlaylistScriptDialog = (options = {}) => {
+  const dialogPromise = showPlaylistScriptDialog(options.scriptText ?? initialScript, {
     playlistName: '浏览器回归测试歌单',
     currentCount: 5,
     currentItems: getSongItems(['1', '2', '3', '4', '5']),
     resolveScript: commands => resolvePlaylistCommands(commands, { fetchAlbum }),
     resolveCommand,
-    resolveSongItems
+    resolveSongItems,
+    onSave: async text => { globalThis.__savedDraft = text; },
+    ...options
   });
   globalThis.__lastDialogPromise = dialogPromise;
   dialogPromise.then(result => {

@@ -22,13 +22,17 @@ function getNonNegativeNumber(value) {
 }
 
 export function toSongItem(song, originalIndex = null) {
+  const artists = (song.ar?.length ? song.ar : song.artists || []).map(artist => ({
+    id: artist.id == null ? null : String(artist.id), name: artist.name || ''
+  }));
   return {
     id: song.id,
     originalIndex,
     title: song.name || '',
     artist: getArtistText(song),
+    artists,
     album: getAlbumText(song),
-    albumId: song.al?.id || 0,
+    albumId: song.al?.id || song.album?.id || 0,
     albumDiscNo: getPositiveNumber(song.disc || song.cd),
     albumTrackNo: getPositiveNumber(song.no),
     publishTime: song.publishTime || 0,

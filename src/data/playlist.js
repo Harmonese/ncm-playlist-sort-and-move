@@ -1,7 +1,8 @@
-import { sleep, showToast } from '../utils/dom.js';
-import { fetchPlaylistDetail, fetchSongDetailByIds } from '../ncm/api.js';
+import { fetchPlaylistDetail } from '../ncm/api.js';
 import { toSongItem } from './song.js';
+import { fetchSongItems } from './song-details.js';
 import { stableSort } from '../sort/order.js';
+import { normalizeSongIds } from '../services/playlist-executor.js';
 
 export function getPlaylistTrackIds(playlist) {
   if (Array.isArray(playlist?.trackIds) && playlist.trackIds.length) {
@@ -33,14 +34,15 @@ export function assertCompleteSongItems(originalSongIds, items) {
   );
 }
 
-export async function getAllSongs(pid) {
-  const detail = await fetchPlaylistDetail(pid);
+export async function getAllSongs(pid, options = {}) {
+  const detail = await fetchPlaylistDetail(pid, options);
   if (!detail || detail.code !== 200) throw new Error('playlist/detail failed: ' + JSON.stringify(detail));
 
   const pl = detail.playlist;
-  const originalSongIds = getPlaylistTrackIds(pl);
+  if (!pl) throw new Error('歌单详情格式不正确');
+  const originalSongIds = normalizeSongIds(getPlaylistTrackIds(pl));
   const trackCount = Number(pl.trackCount);
-  if (Number.isFinite(trackCount) && trackCount > originalSongIds.length) {
+  if (!Number.isSafeInteger(trackCount) || trackCount !== originalSongIds.length) {
     throw new Error(
       `歌单歌曲索引不完整：应有 ${trackCount} 首，实际获取 ${originalSongIds.length} 首`
     );
@@ -51,17 +53,7 @@ export async function getAllSongs(pid) {
   const items = [];
 
   if (pl.trackCount > (pl.tracks?.length || 0) && originalSongIds.length) {
-    const trackIds = originalSongIds.map(id => ({ id }));
-    const chunkSize = 1000;
-    for (let i = 0; i < trackIds.length; i += chunkSize) {
-      showToast(`拉取歌曲详情 ${i + 1}-${Math.min(i + chunkSize, trackIds.length)}/${trackIds.length}`);
-      const part = await fetchSongDetailByIds(trackIds.slice(i, i + chunkSize));
-      if (!part || part.code !== 200) throw new Error('song/detail failed at ' + i);
-      for (const song of (part.songs || [])) {
-        items.push(toSongItem(song, originalIndexById.get(String(song.id)) ?? items.length));
-      }
-      await sleep(120);
-    }
+    items.push(...await fetchSongItems(originalSongIds, options));
   } else {
     for (const [index, song] of (pl.tracks || []).entries()) {
       items.push(toSongItem(song, originalIndexById.get(String(song.id)) ?? index));

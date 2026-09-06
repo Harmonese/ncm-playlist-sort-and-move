@@ -220,6 +220,13 @@ export function parseCommandLine(text) {
   const tokens = normalizedText.split(/\s+/);
   const verb = tokens.shift().toLowerCase();
 
+  if (verb === 'order') {
+    if (!tokens.length || tokens.some(id => !normalizePlaylistId(id))) {
+      throw createPlaylistScriptError('order 后需要完整的歌曲 ID 顺序');
+    }
+    return { type: 'order', ids: tokens, line: 1 };
+  }
+
   if (verb === 'song' || verb === 'album') {
     if (tokens.length < 1 || tokens.length > 2) {
       throw createPlaylistScriptError('只支持 song ID [position] 或 album ID [position]');

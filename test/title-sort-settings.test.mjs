@@ -120,6 +120,7 @@ test('date direction and tie-breakers are shared settings', async () => {
   const settings = await loadDateSortSettings();
 
   assert.deepEqual(settings, {
+    missingDatePosition: 'last',
     descending: false,
     sortAlbumsByName: true,
     sortAlbumTracks: true
@@ -210,4 +211,13 @@ test('incomplete playlist song details are rejected before operations can write 
     /歌曲详情不完整/
   );
   assert.doesNotThrow(() => assertCompleteSongItems(['1', '2'], [{ id: '2' }, { id: '1' }]));
+});
+
+test('missing date preference persists and older or invalid settings default to last', async () => {
+  await saveDateSortSettings({ missingDatePosition: 'first', descending: false });
+  assert.equal((await loadDateSortSettings()).missingDatePosition, 'first');
+  await saveDateSortSettings({ missingDatePosition: 'invalid' });
+  assert.equal((await loadDateSortSettings()).missingDatePosition, 'last');
+  await saveDateSortSettings({ descending: false });
+  assert.equal((await loadDateSortSettings()).missingDatePosition, 'last');
 });

@@ -1,100 +1,62 @@
-import { sleep, showToast } from '../utils/dom.js';
-import {
-  fetchSongCommentCounts,
-  fetchSongRedCount
-} from '../ncm/api.js';
+import { fetchSongCommentCounts, fetchSongRedCount } from '../ncm/api.js';
+import { ExpiringCache, mapConcurrent, checkCancelled } from './tasks.js';
 
-const redCountCache = new Map();
-const commentCountCache = new Map();
+const redCache = new ExpiringCache();
+const commentCache = new ExpiringCache();
+export const clearHeatCaches = () => { redCache.clear(); commentCache.clear(); };
+const count = value => value !== null && value !== undefined && value !== ''
+  && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
 
-function isMissing(value) {
-  return value === null || value === undefined;
+export async function ensureRedCounts(items, options = {}) {
+  const need = items.filter(item => options.refresh || count(item.redCount) === null || item.redCountExpiresAt <= Date.now());
+  let failed = 0;
+  await mapConcurrent(need, async item => {
+    let value = options.refresh ? undefined : redCache.get(item.id);
+    if (value === undefined) {
+      try {
+        const result = await fetchSongRedCount(item.id, options);
+        value = result?.code === 200 ? count(result?.data?.count) : null;
+      } catch { checkCancelled(options.signal); value = null; }
+      redCache.set(item.id, value, value === null ? 30000 : undefined);
+    }
+    item.redCount = value;
+    item.redCountExpiresAt = redCache.expiresAt(item.id);
+    if (value === null) failed++;
+  }, { ...options, concurrency: 3 });
+  return { failed, requested: need.length, missing: items.filter(item => count(item.redCount) === null).length };
 }
 
-export async function ensureRedCounts(items) {
-  const needFetch = items.filter(item => isMissing(item.redCount));
+export async function ensureCommentCounts(items, options = {}) {
+  const need = items.filter(item => options.refresh || count(item.commentCount) === null || item.commentCountExpiresAt <= Date.now());
+  const batches = [];
+  for (let index = 0; index < need.length; index += 500) batches.push(need.slice(index, index + 500));
   let failed = 0;
-
-  for (let i = 0; i < needFetch.length; i++) {
-    const item = needFetch[i];
-    if (redCountCache.has(item.id)) {
-      item.redCount = redCountCache.get(item.id);
-      continue;
-    }
-
-    try {
-      const result = await fetchSongRedCount(item.id);
-      const count = Number(result?.data?.count);
-      if (result?.code === 200 && Number.isFinite(count) && count >= 0) {
-        item.redCount = count;
-        redCountCache.set(item.id, count);
-      } else {
-        failed++;
+  await mapConcurrent(batches, async batch => {
+    const uncached = batch.filter(item => options.refresh || commentCache.get(item.id) === undefined);
+    const values = new Map();
+    if (uncached.length) {
+      try {
+        const response = await fetchSongCommentCounts(uncached.map(item => item.id), options);
+        if (response?.code === 200 && Array.isArray(response.data)) {
+          for (const entry of response.data) values.set(String(entry.resourceId), count(entry.commentCount));
+        }
+      } catch { checkCancelled(options.signal); }
+      for (const item of uncached) {
+        const value = values.get(String(item.id)) ?? null;
+        commentCache.set(item.id, value, value === null ? 30000 : undefined);
       }
-    } catch (error) {
-      failed++;
-      console.error(`获取歌曲 ${item.id} 红心数失败:`, error);
     }
-
-    if ((i + 1) % 10 === 0) {
-      showToast(`获取红心数进度: ${i + 1}/${needFetch.length}`);
-    }
-    await sleep(100);
-  }
-
-  return { failed, requested: needFetch.length };
-}
-
-export async function ensureCommentCounts(items) {
-  const needFetch = items.filter(item => isMissing(item.commentCount));
-  let failed = 0;
-
-  for (let start = 0; start < needFetch.length; start += 1000) {
-    const batch = needFetch.slice(start, start + 1000);
-    const uncached = batch.filter(item => !commentCountCache.has(item.id));
     for (const item of batch) {
-      if (commentCountCache.has(item.id)) {
-        item.commentCount = commentCountCache.get(item.id);
-      }
+      item.commentCount = commentCache.get(item.id) ?? null;
+      item.commentCountExpiresAt = commentCache.expiresAt(item.id);
+      if (item.commentCount === null) failed++;
     }
-    if (!uncached.length) continue;
-
-    try {
-      const result = await fetchSongCommentCounts(uncached.map(item => item.id));
-      if (result?.code !== 200 || !Array.isArray(result.data)) {
-        failed += uncached.length;
-      } else {
-        const counts = new Map();
-        for (const entry of result.data) {
-          const count = Number(entry.commentCount);
-          if (Number.isFinite(count) && count >= 0) {
-            counts.set(String(entry.resourceId), count);
-          }
-        }
-        for (const item of uncached) {
-          const count = counts.get(String(item.id));
-          if (count === undefined) {
-            failed++;
-          } else {
-            item.commentCount = count;
-            commentCountCache.set(item.id, count);
-          }
-        }
-      }
-    } catch (error) {
-      failed += uncached.length;
-      console.error(`获取歌曲评论数失败（${uncached.length} 首）:`, error);
-    }
-
-    showToast(`获取评论数进度: ${Math.min(start + batch.length, needFetch.length)}/${needFetch.length}`);
-    await sleep(100);
-  }
-
-  return { failed, requested: needFetch.length };
+  }, { ...options, concurrency: 3 });
+  return { failed, requested: need.length, missing: items.filter(item => count(item.commentCount) === null).length };
 }
 
-export async function ensureHeatMetric(items, metric) {
-  if (metric === 'redCount') return ensureRedCounts(items);
-  if (metric === 'commentCount') return ensureCommentCounts(items);
-  return { failed: 0, requested: 0 };
+export async function ensureHeatMetric(items, metric, options = {}) {
+  if (metric === 'redCount') return ensureRedCounts(items, options);
+  if (metric === 'commentCount') return ensureCommentCounts(items, options);
+  return { failed: 0, requested: 0, missing: items.filter(item => count(item.popularity) === null).length };
 }

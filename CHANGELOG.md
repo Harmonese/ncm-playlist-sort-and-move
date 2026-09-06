@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-09-06
+
+### Added
+
+- Added “关闭但不保存” to restore the draft from before opening the editor, including after returning from preview; protects newer drafts from other windows.
+
+- Added a shared first/last placement preference for missing release dates in date sorting, artist-date sorting and the editor.
+
+- Unified durable write executor with per-playlist locks, snapshot checks, readback verification, resumable failures and explicit conflict review.
+- Per-playlist versioned operation history, empty-playlist recovery, historical restore and JSON backup export.
+- Cross-playlist copy/move with duplicate policies, destination-first verification and coordinated recovery.
+- Editor undo/redo, automatic drafts, explicit multiselection, search, row numbers, selected sorting/movement and bounded pagination.
+- Deterministic `.nplc` v2 snapshot/replay export and atomic validated import.
+- Cancellable progress, bounded metadata fetching, expiring metric caches and missing-data reporting.
+- Real SweetAlert browser workflow tests and fault tests; PR and test-only CI coverage.
+
+### Fixed
+
+- Renamed editor help to “命令行使用帮助” and simplified the command section heading to “命令行”.
+
+- Audited desktop and narrow-screen dialogs: fixed overlapping help, empty error banners, control wrapping and labels, selection actions, copy/move guidance and recovery wording.
+- Keep cancellation progress visible while pending requests settle, without attaching stale handlers to a later dialog.
+
+- Added non-destructive raw draft export for damaged records and rejected stale saves across editor windows.
+- Kept the command input disabled until editor initialization and validation complete.
+- Verified cross-page Web Locks, reviewed recovery conflicts, historical restore, transfer recovery from both playlists, and cancellation with late responses.
+- Documented that returning from preview retains the song result but starts a new undo/replay session.
+- Fixed the command button passing a click event instead of command text.
+- Removed hidden-textarea state and scroll-driven selection; preview errors and pending commands block confirmation.
+- Returning from preview preserves editing; completed commands persist drafts.
+- Made same-named album comparisons transitive, missing dates default to last regardless of sort direction, and editor ties preserve current order.
+- Preserved hidden category positions and rejected fractional/exponential range inputs.
+- Retained structured artist identities and legacy album IDs.
+- Replaced perpetual page polling with route/mutation observation and cleaned up drag listeners on close.
+
 ## [0.9.2] - 2026-09-06
 
 ### Added

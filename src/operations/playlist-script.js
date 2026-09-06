@@ -1,10 +1,5 @@
 import {
-  addSongsToPlaylist,
-  deleteSongsFromPlaylist,
-  fetchAlbumDetail,
-  fetchPlaylistDetail,
-  fetchSongDetailByIds,
-  updatePlaylistOrder
+  fetchAlbumDetail
 } from '../ncm/api.js';
 import {
   buildPlaylistScript,
@@ -12,29 +7,35 @@ import {
   parseSongOnlyPlaylistScript
 } from '../data/playlist-script-protocol.js';
 import {
-  getPlaylistScriptDiff,
   getPlaylistScriptState,
   resolveCommand,
   resolvePlaylistCommands,
-  resolveSortConfig,
-  sameSongOrder
+  resolveSortConfig
 } from '../data/playlist-plan.js';
-import { ensureHeatMetric } from '../data/heat.js';
-import { getAllSongs, getPlaylistTrackIds } from '../data/playlist.js';
-import { ensurePublishTimes } from '../data/publish-time.js';
-import { toSongItem } from '../data/song.js';
+import { clearHeatCaches, ensureHeatMetric } from '../data/heat.js';
+import { getAllSongs } from '../data/playlist.js';
+import { clearPublishTimeCache, ensurePublishTimes } from '../data/publish-time.js';
+import { fetchSongItems } from '../data/song-details.js';
 import { loadArtistSortSettings } from '../settings/artist-sort.js';
-import { loadDateSortSettings } from '../settings/date-sort.js';
+import { loadDateSortSettings, saveDateSortSettings } from '../settings/date-sort.js';
 import { loadHeatSortConfig } from '../settings/heat-sort.js';
-import { loadPlaylistScript, savePlaylistScript } from '../settings/playlist-script.js';
-import { saveOrderBackup } from '../settings/order-backup.js';
+import { loadPlaylistScript, savePlaylistScript, exportRawPlaylistScript, discardPlaylistScriptChanges } from '../settings/playlist-script.js';
+import { commitPlaylistChange } from '../services/playlist-writer.js';
 import { loadTitleSortConfig } from '../settings/title-sort.js';
 import {
-  showPlaylistScriptDialog,
-  showPlaylistScriptPreviewDialog
+  showPlaylistScriptDialog
 } from '../ui/dialogs.js';
 import { swalClasses } from '../ui/styles.js';
 import { showToast } from '../utils/dom.js';
+import { showChangePreview } from '../ui/change-preview.js';
+import { runProgressTask } from '../ui/progress.js';
+import { downloadText } from '../utils/text.js';
+
+async function reviewInvalidDraft(pid, error) {
+  const result = await Swal.fire({ icon: 'error', title: '已保存草稿需要检查', text: error.message,
+    showCancelButton: true, confirmButtonText: '导出原始草稿', cancelButtonText: '取消', customClass: swalClasses });
+  if (result.isConfirmed) downloadText(`歌单-${pid}-原始草稿.json`, await exportRawPlaylistScript(pid), 'application/json');
+}
 
 function normalizeIds(ids) {
   return ids.map(id => String(id));
@@ -83,27 +84,24 @@ async function getEditorScript(saved, currentIds, resolveScript) {
 
 export async function editPlaylistScript(pid) {
   showToast('开始获取歌单歌曲...');
-  const { playlist, items, originalSongIds } = await getAllSongs(pid);
-  const saved = await loadPlaylistScript(pid);
-  const currentIds = normalizeIds(originalSongIds);
+  let { playlist, items, originalSongIds } = await runProgressTask('读取歌单歌曲', options => getAllSongs(pid, options));
+  let saved;
+  try { saved = await loadPlaylistScript(pid); }
+  catch (error) { await reviewInvalidDraft(pid, error); return; }
+  let currentIds = normalizeIds(originalSongIds);
   const albumResponses = new Map();
   const songItemsById = new Map(items.map(item => [String(item.id), item]));
-  const fetchAlbum = async (albumId) => {
+  const fetchAlbum = async (albumId, options = {}) => {
     if (!albumResponses.has(albumId)) {
-      albumResponses.set(albumId, await fetchAlbumDetail(albumId));
+      albumResponses.set(albumId, await fetchAlbumDetail(albumId, options));
     }
     return albumResponses.get(albumId);
   };
   const resolveScript = commands => resolvePlaylistCommands(commands, { fetchAlbum });
-  const resolveSongItems = async (ids) => {
+  const resolveSongItems = async (ids, options = {}) => {
     const missingIds = [...new Set(ids.map(id => String(id)))].filter(id => !songItemsById.has(id));
     if (missingIds.length) {
-      const response = await fetchSongDetailByIds(missingIds.map(id => ({ id })));
-      if (!response || response.code !== 200) {
-        throw new Error(`获取歌曲详情失败：${JSON.stringify(response)}`);
-      }
-      for (const song of response.songs || []) {
-        const item = toSongItem(song);
+      for (const item of await fetchSongItems(missingIds, options)) {
         songItemsById.set(String(item.id), item);
       }
     }
@@ -121,8 +119,8 @@ export async function editPlaylistScript(pid) {
     loadArtistSortSettings(),
     loadHeatSortConfig()
   ]).then(([title, date, artist, heat]) => ({ title, date, artist, heat }));
-  const resolveCommandWithCache = async (command, plan) => {
-    if (command.type !== 'sort') return resolveCommand(command, { fetchAlbum });
+  const resolveCommandWithCache = async (command, plan, options = {}) => {
+    if (command.type !== 'sort') return resolveCommand(command, { fetchAlbum: id => fetchAlbum(id, options) });
     if (!plan || !Array.isArray(plan.songIds)) {
       throw new Error('排序命令缺少当前执行方案');
     }
@@ -134,24 +132,37 @@ export async function editPlaylistScript(pid) {
       });
     }
 
-    const sortItems = await resolveSongItems(plan.songIds);
+    const sortItems = await resolveSongItems(plan.songIds, options);
+    let quality = '';
     const settings = await sortSettingsPromise;
     const sortConfig = resolveSortConfig(command, settings);
     if (command.key === 'date'
       || (command.key === 'artist' && sortConfig.artist.sortSameArtistByDate)) {
-      await ensurePublishTimes(sortItems);
+      const summary = await ensurePublishTimes(sortItems, options);
+      if (summary.missing) quality = `${summary.missing} 首歌曲缺少发行日期，将排在${sortConfig.date.missingDatePosition === 'first' ? '最前' : '最后'}。`;
     }
     if (command.key === 'heat') {
-      const metricResult = await ensureHeatMetric(sortItems, sortConfig.heat.metric);
-      if (metricResult.failed) {
-        showToast(`${metricResult.failed} 首歌曲的排序指标获取失败，将排在末尾`);
-      }
+      const metricResult = await ensureHeatMetric(sortItems, sortConfig.heat.metric, options);
+      if (metricResult.missing) quality = `${metricResult.missing} 首歌曲缺少排序指标，将排在末尾。`;
     }
-    return resolveCommand(command, { fetchAlbum, sortConfig, sortItems });
+    return { ...await resolveCommand(command, { fetchAlbum, sortConfig, sortItems }), quality };
   };
-  const initialScript = await getEditorScript(saved, currentIds, resolveScript);
+  let initialScript;
+  try { initialScript = await getEditorScript(saved, currentIds, resolveScript); }
+  catch (error) { await reviewInvalidDraft(pid, error); return; }
   const state = getPlaylistScriptState(currentIds, saved);
 
+  let draftRevision = saved?.updatedAt ?? null;
+  const savedRevision = value => { draftRevision = value.updatedAt; };
+  const saveDraft = async scriptText => {
+    const success = await savePlaylistScript(pid, { scriptText,
+      appliedSongIds: saved?.appliedSongIds || currentIds,
+      appliedScriptText: saved?.appliedScriptText ?? buildPlaylistScript(currentIds) },
+    { expectedUpdatedAt: draftRevision, onSaved: savedRevision });
+    if (!success) throw new Error('草稿保存失败，请导出编辑结果后重试');
+  };
+  let scriptText, commands, expanded;
+  while (true) {
   const editorResult = await showPlaylistScriptDialog(initialScript, {
     playlistName: playlist.name,
     currentCount: currentIds.length,
@@ -159,16 +170,32 @@ export async function editPlaylistScript(pid) {
     resolveScript,
     resolveCommand: resolveCommandWithCache,
     resolveSongItems,
+    onSave: saveDraft,
+    onDiscard: () => discardPlaylistScriptChanges(pid, saved, draftRevision),
+    missingDatePosition: (await sortSettingsPromise).date.missingDatePosition,
+    onMissingDateChange: async position => {
+      const next = { ...await loadDateSortSettings(), missingDatePosition: position };
+      if (!await saveDateSortSettings(next)) throw new Error('排序设置保存失败，请重试');
+      (await sortSettingsPromise).date = next;
+    },
+    onRefresh: async () => { songItemsById.clear(); albumResponses.clear(); clearHeatCaches(); clearPublishTimeCache(); },
+    onReload: async options => {
+      const latest = await getAllSongs(pid, options);
+      for (const item of latest.items) songItemsById.set(String(item.id), item);
+      return latest;
+    },
+    onReloadAccepted: latest => {
+      playlist = latest.playlist; items = latest.items; currentIds = normalizeIds(latest.originalSongIds);
+    },
     warning: getDriftWarning(state)
   });
   if (!editorResult.isConfirmed) return;
 
-  const scriptText = editorResult.value.scriptText
+  scriptText = editorResult.value.scriptText
     .replaceAll('\r\n', '\n')
     .replaceAll('\r', '\n');
-  const commands = parseSongOnlyPlaylistScript(scriptText);
+  commands = parseSongOnlyPlaylistScript(scriptText);
 
-  let expanded;
   try {
     showToast('正在展开歌单编排脚本...');
     expanded = await resolveScript(commands);
@@ -177,95 +204,26 @@ export async function editPlaylistScript(pid) {
     return;
   }
 
-  // 只有脚本已经完整解析、专辑也安全展开后，才保存用户这次编辑的草稿。
-  await savePlaylistScript(pid, {
-    scriptText,
-    appliedSongIds: saved && Array.isArray(saved.appliedSongIds) ? saved.appliedSongIds : currentIds,
-    appliedScriptText: saved && typeof saved.appliedScriptText === 'string'
-      ? saved.appliedScriptText
-      : initialScript
+  await saveDraft(scriptText);
+  const previewResult = await showChangePreview({
+    playlistName: playlist.name, beforeIds: currentIds, targetIds: expanded.songIds,
+    items: [...items, ...await resolveSongItems(expanded.songIds)], cancelButtonText: '返回编辑',
+    warning: getDriftWarning(state)
   });
+  if (!previewResult.isConfirmed) { initialScript = scriptText; continue; }
 
-  const diff = getPlaylistScriptDiff(currentIds, expanded.songIds);
-  const previewResult = await showPlaylistScriptPreviewDialog({
-    playlistName: playlist.name,
-    commandCount: commands.length,
-    targetCount: expanded.songIds.length,
-    addedCount: diff.addedIds.length,
-    removedCount: diff.removedIds.length,
-    changedOrder: diff.changedOrder,
-    externalChange: state.currentChanged && !sameSongOrder(currentIds, expanded.songIds)
-  });
-  if (!previewResult.isConfirmed) return;
-
-  if (!diff.addedIds.length && !diff.removedIds.length && !diff.changedOrder) {
-    await savePlaylistScript(pid, {
-      scriptText,
-      appliedSongIds: expanded.songIds,
-      appliedScriptText: scriptText
-    });
-    await Swal.fire({
-      icon: 'info',
-      title: '歌单没有变化',
-      text: '脚本已保存，未写回网易云歌单。',
-      customClass: swalClasses
-    });
-    return;
+  break;
   }
 
-  // 编辑弹窗打开期间歌单可能被其他页面或设备修改，写回前再检查一次。
-  let latestDetail;
+  let backupSaved;
+  let changed = false;
   try {
-    latestDetail = await fetchPlaylistDetail(pid);
+    const result = await runProgressTask('正在写回并核验歌单', options => commitPlaylistChange({ pid, originalSongIds: currentIds,
+      targetIds: expanded.songIds, playlistName: playlist.name, operation: 'script', ...options }));
+    backupSaved = Boolean(result.record);
+    changed = result.changed;
   } catch (error) {
-    await showOperationError('无法确认当前歌单状态', error);
-    return;
-  }
-  if (!latestDetail || latestDetail.code !== 200) {
-    await showOperationError('无法确认当前歌单状态', new Error(JSON.stringify(latestDetail)));
-    return;
-  }
-  const latestIds = normalizeIds(getPlaylistTrackIds(latestDetail.playlist));
-  if (!sameSongOrder(currentIds, latestIds)) {
-    await Swal.fire({
-      icon: 'warning',
-      title: '歌单在编辑期间发生变化',
-      text: '本次写回已取消，刚才编辑的脚本已保留。请重新打开工具并确认最新差异。',
-      customClass: swalClasses
-    });
-    return;
-  }
-
-  const backupSaved = await saveOrderBackup(pid, currentIds, playlist.name, {
-    operation: 'script',
-    removedSongIds: diff.removedIds,
-    addedSongIds: diff.addedIds
-  });
-
-  try {
-    if (diff.addedIds.length) {
-      showToast(`正在加入 ${diff.addedIds.length} 首歌曲...`);
-      const addResult = await addSongsToPlaylist(pid, diff.addedIds);
-      if (!addResult || addResult.code !== 200) {
-        throw new Error(`加入歌曲失败：${JSON.stringify(addResult)}`);
-      }
-    }
-
-    if (diff.removedIds.length) {
-      showToast(`正在移除 ${diff.removedIds.length} 首歌曲...`);
-      const deleteResult = await deleteSongsFromPlaylist(pid, diff.removedIds);
-      if (!deleteResult || deleteResult.code !== 200) {
-        throw new Error(`移除歌曲失败：${JSON.stringify(deleteResult)}`);
-      }
-    }
-
-    showToast('写回歌单顺序(op=update)...');
-    const updateResult = await updatePlaylistOrder(pid, expanded.songIds);
-    if (!updateResult || updateResult.code !== 200) {
-      throw new Error(`写回歌单顺序失败：${JSON.stringify(updateResult)}`);
-    }
-  } catch (error) {
-    await showOperationError('歌单编排失败', error);
+    await showOperationError('歌单编排未完成（可从操作历史处理）', error);
     return;
   }
 
@@ -273,10 +231,10 @@ export async function editPlaylistScript(pid) {
     scriptText,
     appliedSongIds: expanded.songIds,
     appliedScriptText: scriptText
-  });
+  }, { expectedUpdatedAt: draftRevision, preserveNewerDraft: true, onSaved: savedRevision });
   await Swal.fire({
     icon: 'success',
-    title: '歌单编排完成',
+    title: changed ? '歌单编排完成' : '歌单没有变化',
     text: `${playlist.name}\n共 ${expanded.songIds.length} 首歌曲\n${backupSaved ? '可从工具菜单恢复写回前顺序\n' : ''}${scriptSaved ? '脚本已保存到当前歌单\n' : ''}刷新页面查看新顺序`,
     customClass: swalClasses
   });

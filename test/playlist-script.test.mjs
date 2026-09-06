@@ -363,3 +363,14 @@ test('empty saved scripts remain an explicit empty target', () => {
     conflicted: false
   });
 });
+
+test('equal-key command sorting preserves the current edited order', () => {
+  const items = [
+    { id: '1', originalIndex: 0, popularity: 50 },
+    { id: '2', originalIndex: 1, popularity: 50 }
+  ];
+  const plan = createSongPlan(['2', '1'], items);
+  const result = sortSongRange(plan, { key: 'heat' }, { heat: { metric: 'popularity' } });
+  assert.deepEqual(result.songIds, ['2', '1']);
+  assert.equal(items[0].originalIndex, 0);
+});

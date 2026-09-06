@@ -24,7 +24,8 @@ export function sortSongsByArtist(items, config, textSortConfig, dateSortConfig)
   const compareArtist = createTextComparator(textSortConfig);
   const compareDate = cmpByDate(
     dateSortConfig?.descending !== false,
-    dateSortConfig
+    dateSortConfig,
+    textSortConfig
   );
   const groups = [];
   const groupsByArtist = new Map();
@@ -32,10 +33,13 @@ export function sortSongsByArtist(items, config, textSortConfig, dateSortConfig)
   items.forEach((item, index) => {
     const originalIndex = getOriginalIndex(item, index);
     const artist = item.artist || '';
-    let group = groupsByArtist.get(artist);
+    const identity = item.artists?.length
+      ? JSON.stringify(item.artists.map(person => person.id && person.id !== '0' ? `id:${person.id}` : `name:${person.name}`).sort())
+      : artist;
+    let group = groupsByArtist.get(identity);
     if (!group) {
       group = { artist, index: originalIndex, items: [] };
-      groupsByArtist.set(artist, group);
+      groupsByArtist.set(identity, group);
       groups.push(group);
     }
     group.items.push({ item, index: originalIndex });
