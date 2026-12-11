@@ -1,0 +1,13 @@
+{
+  "format": "ncm-playlist-task",
+  "version": 1,
+  "accountId": "12345",
+  "command": "sort",
+  "options": {
+    "playlist-id": "123456789",
+    "by": "date",
+    "direction": "desc",
+    "same-date": "album-track",
+    "missing-date": "last"
+  }
+}

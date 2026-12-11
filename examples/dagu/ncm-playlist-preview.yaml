@@ -1,0 +1,16 @@
+# Replace paths and playlist ID before use. No schedule and no remote writes.
+working_dir: /absolute/path/to/ncm-playlist-sort-and-move
+env:
+  PLAYLIST_ID: "123456789"
+steps:
+  - name: preview-playlist
+    timeout_sec: 600
+    retry_policy:
+      interval_sec: 0
+      limit: 0
+    run: >-
+      /opt/homebrew/bin/node src/cli/main.js sort
+      --playlist-id "$PLAYLIST_ID"
+      --by date --direction desc
+      --same-date album-track --missing-date last
+      --dry-run --json

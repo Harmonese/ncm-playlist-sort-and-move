@@ -1,6 +1,6 @@
 import { createTitleComparator, createTextComparator } from './title.js';
 
-const collator = new Intl.Collator(undefined, {
+const collator = new Intl.Collator('en', {
   numeric: false,
   sensitivity: 'base',
   usage: 'sort'

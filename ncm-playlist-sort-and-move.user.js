@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐歌单排序
 // @namespace    https://github.com/Harmonese/ncm-playlist-sort-and-move
-// @version      1.0.0
+// @version      1.1.0
 // @description  网易云音乐网页版歌单管理工具，支持歌单编辑器、排序、随机排序、批量移动和批量删除歌曲
 // @author       Harmonese
 // @license      MIT
@@ -41,8 +41,8 @@
       const url = new URL(href);
       const route = url.hash.startsWith("#/") ? new URL(url.hash.slice(1), url.origin) : url;
       if (!/^\/playlist\/?$/.test(route.pathname)) return null;
-      const id = route.searchParams.get("id");
-      return id && /^[1-9]\d*$/.test(id) ? id : null;
+      const id2 = route.searchParams.get("id");
+      return id2 && /^[1-9]\d*$/.test(id2) ? id2 : null;
     } catch {
       return null;
     }
@@ -56,27 +56,30 @@
   var publicKey = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7clFSs6sXqHauqKWqdtLkF2KexO40H1YTX8z2lSgBBOAxLsvaklV8k4cBFK9snQXE9/DDaFt6Rr7iVZMldczhC0JNgTz+SHXT6CBHuX3e9SdB1Ua44oncaTWz7OBGLbCiK45wIDAQAB
 -----END PUBLIC KEY-----`;
-  function aesEncrypt(text, key, ivStr) {
-    const cipher = forge.cipher.createCipher("AES-CBC", key);
+  function aesEncrypt(text, key, ivStr, forge2) {
+    const cipher = forge2.cipher.createCipher("AES-CBC", key);
     cipher.start({ iv: ivStr });
-    cipher.update(forge.util.createBuffer(forge.util.encodeUtf8(text)));
+    cipher.update(forge2.util.createBuffer(forge2.util.encodeUtf8(text)));
     cipher.finish();
-    return forge.util.encode64(cipher.output.getBytes());
+    return forge2.util.encode64(cipher.output.getBytes());
   }
-  function rsaEncrypt(str, pemPublicKey) {
-    const k = forge.pki.publicKeyFromPem(pemPublicKey);
+  function rsaEncrypt(str, pemPublicKey, forge2) {
+    const k = forge2.pki.publicKeyFromPem(pemPublicKey);
     const encrypted = k.encrypt(str, "NONE");
-    return forge.util.bytesToHex(encrypted);
+    return forge2.util.bytesToHex(encrypted);
   }
-  function weapi(obj) {
-    const text = JSON.stringify(obj);
-    let secretKey = "";
-    for (let i = 0; i < 16; i++) secretKey += base62.charAt(Math.floor(Math.random() * 62));
-    return {
-      params: aesEncrypt(aesEncrypt(text, presetKey, iv), secretKey, iv),
-      encSecKey: rsaEncrypt(secretKey.split("").reverse().join(""), publicKey)
+  function createWeapi(forge2) {
+    return function encrypt(obj) {
+      const text = JSON.stringify(obj);
+      let secretKey = "";
+      for (let i = 0; i < 16; i++) secretKey += base62.charAt(Math.floor(Math.random() * 62));
+      return {
+        params: aesEncrypt(aesEncrypt(text, presetKey, iv, forge2), secretKey, iv, forge2),
+        encSecKey: rsaEncrypt(secretKey.split("").reverse().join(""), publicKey, forge2)
+      };
     };
   }
+  var weapi = (obj) => createWeapi(forge)(obj);
 
   // src/ncm/transport.js
   var NcmRequestError = class extends Error {
@@ -193,25 +196,43 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     const match = document.cookie.match(/(?:^|;\s*)(?:_csrf|__csrf)=([^;]+)/);
     return match ? match[1] : "";
   }
-  var weapiPost = createRequestClient({
+  var browserClient = createRequestClient({
     send: (options) => GM_xmlhttpRequest(options),
     encrypt: weapi,
     getCsrf: getCsrfToken
   });
+  var overrideClient = null;
+  var weapiPost = (...args) => (overrideClient || browserClient)(...args);
+
+  // src/ncm/api-client.js
+  function createNcmApi(post) {
+    const read = (path, data, options) => post(path, data, { ...options, readOnly: true });
+    return {
+      fetchAccount: (options) => read("/api/nuser/account/get", {}, options),
+      fetchUserPlaylists: (uid, options) => read("/api/user/playlist", { uid, limit: 1e3, offset: 0 }, options),
+      fetchPlaylistDetail: (pid, options) => read("/api/v6/playlist/detail", { id: pid, n: 1e5, s: 8 }, options),
+      fetchSongDetailByIds: (ids, options) => read("/api/v3/song/detail", { c: JSON.stringify(ids) }, options),
+      updatePlaylistOrder: (pid, ids, options) => post("/api/playlist/manipulate/tracks", { pid, trackIds: JSON.stringify(ids), op: "update" }, options),
+      deleteSongsFromPlaylist: (pid, ids, options) => post("/api/playlist/manipulate/tracks", { pid, trackIds: JSON.stringify(ids), op: "del" }, options),
+      addSongsToPlaylist: (pid, ids, options) => post("/api/playlist/manipulate/tracks", { pid, trackIds: JSON.stringify(ids), op: "add" }, options),
+      fetchAlbumDetail: (id2, options) => read("/api/v1/album/" + id2, {}, options),
+      fetchSongRedCount: (songId, options) => read("/api/song/red/count", { songId }, options),
+      fetchSongCommentCounts: (ids, options) => read("/api/resource/commentInfo/list", { resourceType: "4", resourceIds: JSON.stringify(ids) }, options)
+    };
+  }
 
   // src/ncm/api.js
-  var read = (path, data, options) => weapiPost(path, data, { ...options, readOnly: true });
-  var fetchPlaylistDetail = (pid, options) => read("/api/v6/playlist/detail", { id: pid, n: 1e5, s: 8 }, options);
-  var fetchSongDetailByIds = (idObjs, options) => read("/api/v3/song/detail", { c: JSON.stringify(idObjs) }, options);
-  var updatePlaylistOrder = (pid, ids, options) => weapiPost("/api/playlist/manipulate/tracks", { pid, trackIds: JSON.stringify(ids), op: "update" }, options);
-  var deleteSongsFromPlaylist = (pid, ids, options) => weapiPost("/api/playlist/manipulate/tracks", { pid, trackIds: JSON.stringify(ids), op: "del" }, options);
-  var addSongsToPlaylist = (pid, ids, options) => weapiPost("/api/playlist/manipulate/tracks", { pid, trackIds: JSON.stringify(ids), op: "add" }, options);
-  var fetchAlbumDetail = (albumId, options) => read(`/api/v1/album/${albumId}`, {}, options);
-  var fetchSongRedCount = (songId, options) => read("/api/song/red/count", { songId }, options);
-  var fetchSongCommentCounts = (songIds, options) => read("/api/resource/commentInfo/list", {
-    resourceType: "4",
-    resourceIds: JSON.stringify(songIds)
-  }, options);
+  var {
+    fetchAccount,
+    fetchPlaylistDetail,
+    fetchSongDetailByIds,
+    updatePlaylistOrder,
+    deleteSongsFromPlaylist,
+    addSongsToPlaylist,
+    fetchAlbumDetail,
+    fetchSongRedCount,
+    fetchSongCommentCounts
+  } = createNcmApi(weapiPost);
 
   // src/data/song.js
   function getArtistText(song) {
@@ -314,14 +335,14 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     const batches = [];
     for (let index = 0; index < unique.length; index += 500) batches.push(unique.slice(index, index + 500));
     const chunks = await mapConcurrent(batches, async (batch) => {
-      const response = await fetchSongDetailByIds(batch.map((id) => ({ id })), options);
+      const response = await fetchSongDetailByIds(batch.map((id2) => ({ id: id2 })), options);
       if (response?.code !== 200 || !Array.isArray(response.songs)) throw new Error("\u6B4C\u66F2\u8BE6\u60C5\u8FD4\u56DE\u4E0D\u5B8C\u6574");
       return response.songs.map((song) => toSongItem(song));
     }, { ...options, concurrency: 3 });
     const map = new Map(chunks.flat().map((item) => [String(item.id), item]));
-    const missing = unique.filter((id) => !map.has(id));
+    const missing = unique.filter((id2) => !map.has(id2));
     if (missing.length) throw new Error(`\u6B4C\u66F2\u8BE6\u60C5\u4E0D\u5B8C\u6574\uFF0C\u7F3A\u5C11 ${missing.length} \u9996\uFF1A${missing.slice(0, 10).join("\u3001")}`);
-    return ids.map((id, originalIndex) => ({ ...map.get(String(id)), originalIndex }));
+    return ids.map((id2, originalIndex) => ({ ...map.get(String(id2)), originalIndex }));
   }
 
   // src/sort/order.js
@@ -345,20 +366,20 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
   // src/services/playlist-executor.js
   function normalizeSongIds(ids) {
     if (!Array.isArray(ids)) throw new Error("\u6B4C\u66F2\u5217\u8868\u5FC5\u987B\u662F\u6570\u7EC4");
-    const values = ids.map((id) => String(id));
-    if (values.some((id) => !/^[1-9]\d*$/.test(id)) || new Set(values).size !== values.length) {
+    const values = ids.map((id2) => String(id2));
+    if (values.some((id2) => !/^[1-9]\d*$/.test(id2)) || new Set(values).size !== values.length) {
       throw new Error("\u6B4C\u66F2\u5217\u8868\u5305\u542B\u65E0\u6548\u6216\u91CD\u590D ID");
     }
     return values;
   }
-  var sameOrder = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
+  var sameOrder = (a, b) => a.length === b.length && a.every((id2, i) => id2 === b[i]);
   var sameSet = (a, b) => {
     const set = new Set(b);
-    return a.length === b.length && a.every((id) => set.has(id));
+    return a.length === b.length && a.every((id2) => set.has(id2));
   };
   var difference = (a, b) => {
     const set = new Set(b);
-    return a.filter((id) => !set.has(id));
+    return a.filter((id2) => !set.has(id2));
   };
   var interrupted = (record) => record.transferPending || ["pending", "running", "failed", "conflict", "restoring"].includes(record.status);
   function abortIfNeeded(signal) {
@@ -371,7 +392,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     now = Date.now,
     newId = () => globalThis.crypto.randomUUID()
   }) {
-    const read2 = async (pid) => {
+    const read = async (pid) => {
       const snapshot = await repository.read(pid);
       return { ...snapshot, ids: normalizeSongIds(snapshot.ids) };
     };
@@ -381,13 +402,13 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     };
     const reconcile = async (record, target, { signal, onProgress = () => {
     } } = {}) => {
-      let current = await read2(record.pid);
+      let current = await read(record.pid);
       if (!sameOrder(current.ids, record.lastVerifiedIds)) {
         throw new Error("\u6B4C\u5355\u5728\u4EFB\u52A1\u671F\u95F4\u88AB\u5176\u4ED6\u64CD\u4F5C\u4FEE\u6539\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u5DEE\u5F02");
       }
       const apply = async (kind, ids) => {
         abortIfNeeded(signal);
-        current = await read2(record.pid);
+        current = await read(record.pid);
         if (!sameOrder(current.ids, record.lastVerifiedIds)) {
           throw new Error("\u6B4C\u5355\u5728\u4EFB\u52A1\u671F\u95F4\u53D1\u751F\u53D8\u5316\uFF0C\u5DF2\u505C\u6B62\u540E\u7EED\u5199\u5165");
         }
@@ -402,12 +423,12 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
         } catch (error) {
           requestError = error;
         }
-        const observed = await read2(record.pid);
+        const observed = await read(record.pid);
         const completed = kind === "order" ? sameOrder(observed.ids, expected) : sameSet(observed.ids, expected);
         const touched = new Set(ids);
         const observedSet = new Set(observed.ids);
         const beforeSet = new Set(before);
-        const withinStep = kind === "add" ? before.every((id) => observedSet.has(id)) && observed.ids.every((id) => beforeSet.has(id) || touched.has(id)) : kind === "delete" ? observed.ids.every((id) => beforeSet.has(id)) && before.filter((id) => !touched.has(id)).every((id) => observedSet.has(id)) : sameSet(observed.ids, before);
+        const withinStep = kind === "add" ? before.every((id2) => observedSet.has(id2)) && observed.ids.every((id2) => beforeSet.has(id2) || touched.has(id2)) : kind === "delete" ? observed.ids.every((id2) => beforeSet.has(id2)) && before.filter((id2) => !touched.has(id2)).every((id2) => observedSet.has(id2)) : sameSet(observed.ids, before);
         if (!withinStep) {
           await persist(record, { status: "conflict", error: "\u5199\u5165\u540E\u53D1\u73B0\u9884\u671F\u4E4B\u5916\u7684\u6B4C\u66F2\u53D8\u5316" });
           throw new Error(record.error);
@@ -421,7 +442,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
       for (let i = 0; i < add.length; i += 500) await apply("add", add.slice(i, i + 500));
       for (let i = 0; i < remove.length; i += 500) await apply("delete", remove.slice(i, i + 500));
       if (!sameOrder(current.ids, target)) await apply("order", target);
-      const final = await read2(record.pid);
+      const final = await read(record.pid);
       if (!sameOrder(final.ids, target)) throw new Error("\u6700\u7EC8\u987A\u5E8F\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u5728\u64CD\u4F5C\u5386\u53F2\u4E2D\u7EE7\u7EED\u5904\u7406");
       await persist(record, { lastVerifiedIds: final.ids, step: null });
       return final;
@@ -441,7 +462,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
         return withLock(pid, async () => {
           const record = (await history.list(pid)).find((item) => item.id === recordId);
           if (!record || record.transfer) throw new Error("\u8BF7\u901A\u8FC7\u5BF9\u5E94\u7684\u4EFB\u52A1\u5165\u53E3\u5904\u7406\u6B64\u8BB0\u5F55");
-          const current = await read2(pid);
+          const current = await read(pid);
           if (!sameOrder(current.ids, normalizeSongIds(reviewedIds))) throw new Error("\u6B4C\u5355\u5728\u9884\u89C8\u540E\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5");
           await persist(record, {
             status: "abandoned",
@@ -461,7 +482,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
           abortIfNeeded(signal);
           const pending = (await history.list(pid)).find(interrupted);
           if (pending) throw new Error("\u8FD9\u4E2A\u6B4C\u5355\u6709\u672A\u5B8C\u6210\u4EFB\u52A1\uFF0C\u8BF7\u5148\u4ECE\u64CD\u4F5C\u5386\u53F2\u7EE7\u7EED\u6267\u884C\u6216\u6062\u590D");
-          const current = await read2(pid);
+          const current = await read(pid);
           if (!sameOrder(current.ids, before)) throw new Error("\u6B4C\u5355\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DE5\u5177\u68C0\u67E5\u5DEE\u5F02");
           if (sameOrder(before, target)) return { changed: false, ids: before };
           const record = {
@@ -501,7 +522,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
           if (records.some((item) => item.id !== recordId && interrupted(item))) {
             throw new Error("\u8BF7\u5148\u5904\u7406\u8FD9\u4E2A\u6B4C\u5355\u7684\u5176\u4ED6\u672A\u5B8C\u6210\u4EFB\u52A1");
           }
-          const current = await read2(pid);
+          const current = await read(pid);
           const reviewed = reviewedIds != null;
           if (reviewed && !sameOrder(current.ids, normalizeSongIds(reviewedIds))) {
             throw new Error("\u6B4C\u5355\u5728\u6062\u590D\u9884\u89C8\u671F\u95F4\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u5DEE\u5F02");
@@ -511,8 +532,8 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
             const before = record.stepBeforeIds;
             const expected = record.stepExpectedIds;
             const currentSet = new Set(current.ids), beforeSet = new Set(before), expectedSet = new Set(expected);
-            if (record.step === "add") allowed = before.every((id) => currentSet.has(id)) && current.ids.every((id) => expectedSet.has(id));
-            if (record.step === "delete") allowed = expected.every((id) => currentSet.has(id)) && current.ids.every((id) => beforeSet.has(id));
+            if (record.step === "add") allowed = before.every((id2) => currentSet.has(id2)) && current.ids.every((id2) => expectedSet.has(id2));
+            if (record.step === "delete") allowed = expected.every((id2) => currentSet.has(id2)) && current.ids.every((id2) => beforeSet.has(id2));
             if (record.step === "order") allowed = sameOrder(current.ids, expected);
           }
           if ((!allowed || record.status === "conflict") && !reviewed) throw new Error("\u5F53\u524D\u6B4C\u5355\u5B58\u5728\u5176\u4ED6\u53D8\u5316\uFF0C\u4E0D\u80FD\u81EA\u52A8\u8986\u76D6\uFF1B\u8BF7\u5BFC\u51FA\u5907\u4EFD\u5E76\u68C0\u67E5\u5DEE\u5F02");
@@ -544,15 +565,15 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     return (playlist?.tracks || []).map((song) => song.id);
   }
   function assertCompleteSongItems(originalSongIds, items) {
-    const expectedIds = originalSongIds.map((id) => String(id));
+    const expectedIds = originalSongIds.map((id2) => String(id2));
     const actualIds = items.map((item) => String(item.id));
     const expectedCounts = /* @__PURE__ */ new Map();
     const actualCounts = /* @__PURE__ */ new Map();
-    for (const id of expectedIds) expectedCounts.set(id, (expectedCounts.get(id) || 0) + 1);
-    for (const id of actualIds) actualCounts.set(id, (actualCounts.get(id) || 0) + 1);
-    const complete = expectedIds.length === actualIds.length && expectedCounts.size === actualCounts.size && [...expectedCounts].every(([id, count2]) => actualCounts.get(id) === count2);
+    for (const id2 of expectedIds) expectedCounts.set(id2, (expectedCounts.get(id2) || 0) + 1);
+    for (const id2 of actualIds) actualCounts.set(id2, (actualCounts.get(id2) || 0) + 1);
+    const complete = expectedIds.length === actualIds.length && expectedCounts.size === actualCounts.size && [...expectedCounts].every(([id2, count2]) => actualCounts.get(id2) === count2);
     if (complete) return;
-    const missingIds = [...expectedCounts].filter(([id, count2]) => (actualCounts.get(id) || 0) < count2).map(([id]) => id);
+    const missingIds = [...expectedCounts].filter(([id2, count2]) => (actualCounts.get(id2) || 0) < count2).map(([id2]) => id2);
     throw new Error(
       `\u6B4C\u5355\u6B4C\u66F2\u8BE6\u60C5\u4E0D\u5B8C\u6574\uFF1A\u5E94\u6709 ${expectedIds.length} \u9996\uFF0C\u5B9E\u9645\u83B7\u53D6 ${actualIds.length} \u9996${missingIds.length ? `\uFF1B\u7F3A\u5C11 ${missingIds.slice(0, 5).join("\u3001")}` : ""}`
     );
@@ -570,7 +591,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
       );
     }
     const originalIndexById = new Map(
-      originalSongIds.map((id, index) => [String(id), index])
+      originalSongIds.map((id2, index) => [String(id2), index])
     );
     const items = [];
     if (pl.trackCount > (pl.tracks?.length || 0) && originalSongIds.length) {
@@ -2089,7 +2110,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
   var latestKey = "ncm-playlist-sort:latest-history-playlist";
   var statuses = /* @__PURE__ */ new Set(["pending", "running", "failed", "conflict", "completed", "restoring", "restored", "abandoned"]);
   function validateIds(ids) {
-    return Array.isArray(ids) && ids.every((id) => typeof id === "string" && /^[1-9]\d*$/.test(id)) && new Set(ids).size === ids.length;
+    return Array.isArray(ids) && ids.every((id2) => typeof id2 === "string" && /^[1-9]\d*$/.test(id2)) && new Set(ids).size === ids.length;
   }
   function validateRecord(record) {
     if (!record || record.version !== 1 || typeof record.id !== "string" || typeof record.pid !== "string" || !statuses.has(record.status) || !validateIds(record.beforeIds) || !validateIds(record.targetIds) || !validateIds(record.lastVerifiedIds) || !Number.isFinite(record.createdAt) || !Number.isFinite(record.updatedAt)) {
@@ -2188,12 +2209,12 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
 
   // src/ui/change-preview.js
   function describeChanges(beforeIds, targetIds) {
-    const before = new Map(beforeIds.map((id, index) => [String(id), index + 1]));
-    const after = new Map(targetIds.map((id, index) => [String(id), index + 1]));
-    return [.../* @__PURE__ */ new Set([...before.keys(), ...after.keys()])].flatMap((id) => {
-      const from = before.get(id) ?? null, to = after.get(id) ?? null;
+    const before = new Map(beforeIds.map((id2, index) => [String(id2), index + 1]));
+    const after = new Map(targetIds.map((id2, index) => [String(id2), index + 1]));
+    return [.../* @__PURE__ */ new Set([...before.keys(), ...after.keys()])].flatMap((id2) => {
+      const from = before.get(id2) ?? null, to = after.get(id2) ?? null;
       if (from === to) return [];
-      return [{ id, from, to, kind: from === null ? "\u65B0\u589E" : to === null ? "\u5220\u9664" : "\u79FB\u52A8" }];
+      return [{ id: id2, from, to, kind: from === null ? "\u65B0\u589E" : to === null ? "\u5220\u9664" : "\u79FB\u52A8" }];
     });
   }
   function showChangePreview({
@@ -2225,7 +2246,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
       focusConfirm: false,
       customClass: { ...swalClasses, popup: "ncm-sort-popup ncm-sort-script-popup" },
       didOpen: () => {
-        const get = (id) => document.getElementById(id);
+        const get = (id2) => document.getElementById(id2);
         const render = () => {
           const selected = changes.filter((row) => {
             const item = names.get(row.id);
@@ -2303,7 +2324,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
   }
 
   // src/sort/title.js
-  var collator = new Intl.Collator(void 0, {
+  var collator = new Intl.Collator("en", {
     numeric: false,
     sensitivity: "base",
     usage: "sort"
@@ -2717,7 +2738,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
   }
 
   // src/sort/date.js
-  var collator2 = new Intl.Collator(void 0, {
+  var collator2 = new Intl.Collator("en", {
     numeric: false,
     sensitivity: "base",
     usage: "sort"
@@ -2953,7 +2974,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     const visible = new Set(visibleOrder);
     const base = [.../* @__PURE__ */ new Set([...savedOrder, ...visibleOrder])];
     let index = 0;
-    return base.map((id) => visible.has(id) ? visibleOrder[index++] : id);
+    return base.map((id2) => visible.has(id2) ? visibleOrder[index++] : id2);
   }
 
   // src/sort/random.js
@@ -2971,8 +2992,8 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
   // src/data/playlist-script-protocol.js
   var PLAYLIST_SCRIPT_VERSION = 1;
   function normalizePlaylistId(value) {
-    const id = String(value ?? "").trim();
-    return /^[1-9]\d*$/.test(id) ? id : null;
+    const id2 = String(value ?? "").trim();
+    return /^[1-9]\d*$/.test(id2) ? id2 : null;
   }
   function createPlaylistScriptError(message, line = null) {
     const error = new Error(line ? `\u7B2C ${line} \u884C\uFF1A${message}` : message);
@@ -3123,11 +3144,11 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
       if (!match) {
         throw createPlaylistScriptError("\u53EA\u652F\u6301 song <\u6B4C\u66F2ID> \u6216 album <\u4E13\u8F91ID>", lineNumber);
       }
-      const id = normalizePlaylistId(match[2]);
-      if (!id) {
+      const id2 = normalizePlaylistId(match[2]);
+      if (!id2) {
         throw createPlaylistScriptError("ID \u5FC5\u987B\u662F\u6B63\u6574\u6570", lineNumber);
       }
-      commands.push({ type: match[1].toLowerCase(), id, line: lineNumber });
+      commands.push({ type: match[1].toLowerCase(), id: id2, line: lineNumber });
     });
     if (!commands.length && !allowEmpty) {
       throw createPlaylistScriptError("\u811A\u672C\u81F3\u5C11\u9700\u8981\u5305\u542B\u4E00\u6761 song \u6216 album \u547D\u4EE4");
@@ -3159,7 +3180,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     const tokens = normalizedText.split(/\s+/);
     const verb = tokens.shift().toLowerCase();
     if (verb === "order") {
-      if (!tokens.length || tokens.some((id) => !normalizePlaylistId(id))) {
+      if (!tokens.length || tokens.some((id2) => !normalizePlaylistId(id2))) {
         throw createPlaylistScriptError("order \u540E\u9700\u8981\u5B8C\u6574\u7684\u6B4C\u66F2 ID \u987A\u5E8F");
       }
       return { type: "order", ids: tokens, line: 1 };
@@ -3168,11 +3189,11 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
       if (tokens.length < 1 || tokens.length > 2) {
         throw createPlaylistScriptError("\u53EA\u652F\u6301 song ID [position] \u6216 album ID [position]");
       }
-      const id = normalizePlaylistId(tokens[0]);
-      if (!id) {
+      const id2 = normalizePlaylistId(tokens[0]);
+      if (!id2) {
         throw createPlaylistScriptError("ID \u5FC5\u987B\u662F\u6B63\u6574\u6570");
       }
-      const command = { type: verb, id, line: 1 };
+      const command = { type: verb, id: id2, line: 1 };
       if (tokens[1] !== void 0) command.position = parsePosition(tokens[1]);
       return command;
     }
@@ -3212,9 +3233,9 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     if (!Array.isArray(songIds)) {
       throw createPlaylistScriptError("\u6B4C\u66F2 ID \u5217\u8868\u5FC5\u987B\u662F\u6570\u7EC4");
     }
-    return songIds.map((id) => {
-      const normalizedId = normalizePlaylistId(id);
-      if (!normalizedId) throw createPlaylistScriptError(`\u65E0\u6548\u6B4C\u66F2 ID\uFF1A${id}`);
+    return songIds.map((id2) => {
+      const normalizedId = normalizePlaylistId(id2);
+      if (!normalizedId) throw createPlaylistScriptError(`\u65E0\u6548\u6B4C\u66F2 ID\uFF1A${id2}`);
       return `song ${normalizedId}`;
     }).join("\n");
   }
@@ -3230,13 +3251,13 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     if (Array.isArray(response.songs) && response.songs.length) return response.songs;
     return Array.isArray(nestedSongs) ? nestedSongs : null;
   }
-  function createSongBlock(id, line = null, item = { id }) {
+  function createSongBlock(id2, line = null, item = { id: id2 }) {
     return {
       type: "song",
-      id,
+      id: id2,
       line,
       position: null,
-      songIds: [id],
+      songIds: [id2],
       items: [item]
     };
   }
@@ -3244,17 +3265,17 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     if (!Array.isArray(songIds)) {
       throw createPlaylistScriptError("\u6B4C\u66F2 ID \u5217\u8868\u5FC5\u987B\u662F\u6570\u7EC4");
     }
-    return songIds.map((id) => {
-      const normalizedId = normalizePlaylistId(id);
-      if (!normalizedId) throw createPlaylistScriptError(`\u65E0\u6548\u6B4C\u66F2 ID\uFF1A${id}`);
+    return songIds.map((id2) => {
+      const normalizedId = normalizePlaylistId(id2);
+      if (!normalizedId) throw createPlaylistScriptError(`\u65E0\u6548\u6B4C\u66F2 ID\uFF1A${id2}`);
       return normalizedId;
     });
   }
   function assertUniqueSongIds(songIds) {
     const seenIds = /* @__PURE__ */ new Set();
     const duplicateIds = /* @__PURE__ */ new Set();
-    for (const id of songIds) {
-      const normalizedId = String(id);
+    for (const id2 of songIds) {
+      const normalizedId = String(id2);
       if (seenIds.has(normalizedId)) duplicateIds.add(normalizedId);
       seenIds.add(normalizedId);
     }
@@ -3266,10 +3287,10 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     const ids = normalizeSongIds2(songIds);
     assertUniqueSongIds(ids);
     const itemMap = new Map(items.map((item) => [String(item.id), item]));
-    const planItems = ids.map((id) => itemMap.get(id) || { id });
+    const planItems = ids.map((id2) => itemMap.get(id2) || { id: id2 });
     return {
       songIds: ids,
-      blocks: ids.map((id, index) => createSongBlock(id, index + 1, planItems[index])),
+      blocks: ids.map((id2, index) => createSongBlock(id2, index + 1, planItems[index])),
       items: planItems
     };
   }
@@ -3439,50 +3460,50 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
       if (!resolvedSortConfig) throw createPlaylistScriptError("\u6392\u5E8F\u914D\u7F6E\u65E0\u6548", command.line);
       return { type: "sort", command, sortConfig: resolvedSortConfig, items: sortItems };
     }
-    const id = normalizePlaylistId(command.id);
-    if (!id) throw createPlaylistScriptError("ID \u5FC5\u987B\u662F\u6B63\u6574\u6570", command.line);
+    const id2 = normalizePlaylistId(command.id);
+    if (!id2) throw createPlaylistScriptError("ID \u5FC5\u987B\u662F\u6B63\u6574\u6570", command.line);
     if (command.type === "song") {
-      const item = { id };
+      const item = { id: id2 };
       return {
         type: "insert",
-        command: { ...command, id },
-        songIds: [id],
+        command: { ...command, id: id2 },
+        songIds: [id2],
         items: [item],
-        blocks: [createSongBlock(id, command.line, item)]
+        blocks: [createSongBlock(id2, command.line, item)]
       };
     }
     if (command.type !== "album") {
       throw createPlaylistScriptError(`\u4E0D\u652F\u6301\u7684\u6267\u884C\u547D\u4EE4\uFF1A${command.type}`, command.line);
     }
     if (typeof fetchAlbum !== "function") {
-      throw createPlaylistScriptError(`\u65E0\u6CD5\u8BFB\u53D6\u4E13\u8F91 ${id}`, command.line);
+      throw createPlaylistScriptError(`\u65E0\u6CD5\u8BFB\u53D6\u4E13\u8F91 ${id2}`, command.line);
     }
     let response;
     try {
-      response = await fetchAlbum(id);
+      response = await fetchAlbum(id2);
     } catch (error) {
-      throw createPlaylistScriptError(`\u83B7\u53D6\u4E13\u8F91 ${id} \u5931\u8D25\uFF1A${error?.message || String(error)}`, command.line);
+      throw createPlaylistScriptError(`\u83B7\u53D6\u4E13\u8F91 ${id2} \u5931\u8D25\uFF1A${error?.message || String(error)}`, command.line);
     }
     const songs = getAlbumSongs(response);
     if (!songs) {
-      throw createPlaylistScriptError(`\u65E0\u6CD5\u83B7\u53D6\u4E13\u8F91 ${id} \u7684\u66F2\u76EE`, command.line);
+      throw createPlaylistScriptError(`\u65E0\u6CD5\u83B7\u53D6\u4E13\u8F91 ${id2} \u7684\u66F2\u76EE`, command.line);
     }
     if (!songs.length) {
-      throw createPlaylistScriptError(`\u4E13\u8F91 ${id} \u6CA1\u6709\u53EF\u7528\u6B4C\u66F2`, command.line);
+      throw createPlaylistScriptError(`\u4E13\u8F91 ${id2} \u6CA1\u6709\u53EF\u7528\u6B4C\u66F2`, command.line);
     }
     const songIds = songs.map((song) => normalizePlaylistId(song?.id));
     if (songIds.some((songId) => !songId)) {
-      throw createPlaylistScriptError(`\u4E13\u8F91 ${id} \u7684\u66F2\u76EE\u6570\u636E\u4E0D\u5B8C\u6574\uFF0C\u65E0\u6CD5\u5B89\u5168\u5C55\u5F00`, command.line);
+      throw createPlaylistScriptError(`\u4E13\u8F91 ${id2} \u7684\u66F2\u76EE\u6570\u636E\u4E0D\u5B8C\u6574\uFF0C\u65E0\u6CD5\u5B89\u5168\u5C55\u5F00`, command.line);
     }
     const items = songs.map((song) => toSongItem(song));
     return {
       type: "insert",
-      command: { ...command, id },
+      command: { ...command, id: id2 },
       songIds,
       items,
       blocks: [{
         ...command,
-        id,
+        id: id2,
         songIds,
         items,
         albumName: response.album?.name || "",
@@ -3519,14 +3540,14 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
       const movedId = plan.songIds[start - 1];
       const nextIds2 = moveSongRange(plan.songIds, start, end, target);
       const itemMap = new Map(plan.items.map((item) => [String(item.id), item]));
-      const nextPlan2 = createSongPlan(nextIds2, nextIds2.map((id) => itemMap.get(String(id)) || { id }));
+      const nextPlan2 = createSongPlan(nextIds2, nextIds2.map((id2) => itemMap.get(String(id2)) || { id: id2 }));
       return { ...nextPlan2, selectedIndex: nextIds2.indexOf(String(movedId)) };
     }
     if (resolvedCommand.type === "swap") {
       const { positionA, positionB } = resolvedCommand.command;
       const nextIds2 = swapSongPositions(plan.songIds, positionA, positionB);
       const itemMap = new Map(plan.items.map((item) => [String(item.id), item]));
-      const nextPlan2 = createSongPlan(nextIds2, nextIds2.map((id) => itemMap.get(String(id)) || { id }));
+      const nextPlan2 = createSongPlan(nextIds2, nextIds2.map((id2) => itemMap.get(String(id2)) || { id: id2 }));
       return { ...nextPlan2, selectedIndex: findSelectedIndex(nextIds2) };
     }
     if (resolvedCommand.type === "sort") {
@@ -3543,7 +3564,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     assertUniqueSongIds(nextIds);
     const existingItems = new Map((plan.items || []).map((item) => [String(item.id), item]));
     const insertedItems = new Map((resolvedCommand.items || []).map((item) => [String(item.id), item]));
-    const items = nextIds.map((id) => insertedItems.get(id) || existingItems.get(id) || { id });
+    const items = nextIds.map((id2) => insertedItems.get(id2) || existingItems.get(id2) || { id: id2 });
     const nextPlan = createSongPlan(nextIds, items);
     return {
       ...nextPlan,
@@ -3577,14 +3598,14 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     return { songIds, blocks, items };
   }
   function getPlaylistScriptDiff(currentIds, targetIds) {
-    const current = currentIds.map((id) => String(id));
-    const target = targetIds.map((id) => String(id));
+    const current = currentIds.map((id2) => String(id2));
+    const target = targetIds.map((id2) => String(id2));
     const currentSet = new Set(current);
     const targetSet = new Set(target);
-    const addedIds = target.filter((id) => !currentSet.has(id));
-    const removedIds = current.filter((id) => !targetSet.has(id));
-    const currentCommon = current.filter((id) => targetSet.has(id));
-    const targetCommon = target.filter((id) => currentSet.has(id));
+    const addedIds = target.filter((id2) => !currentSet.has(id2));
+    const removedIds = current.filter((id2) => !targetSet.has(id2));
+    const currentCommon = current.filter((id2) => targetSet.has(id2));
+    const targetCommon = target.filter((id2) => currentSet.has(id2));
     return {
       addedIds,
       removedIds,
@@ -3592,7 +3613,7 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     };
   }
   function sameSongOrder(left, right) {
-    return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((id, index) => String(id) === String(right[index]));
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((id2, index) => String(id2) === String(right[index]));
   }
   function getPlaylistScriptState(currentSongIds, savedScript) {
     if (!savedScript) {
@@ -3651,12 +3672,12 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
       focusConfirm: false,
       customClass: { ...swalClasses, popup: "ncm-sort-popup ncm-sort-manual-popup" },
       didOpen: () => {
-        const get = (id) => document.getElementById(id);
+        const get = (id2) => document.getElementById(id2);
         const list = get("manual-song-list");
         const render = () => {
           page = Math.min(page, Math.max(0, Math.ceil(ids.length / 100) - 1));
           list.dataset.indexOffset = String(page * 100);
-          list.innerHTML = createManualSongList(ids.slice(page * 100, (page + 1) * 100).map((id) => itemMap.get(id)), page * 100);
+          list.innerHTML = createManualSongList(ids.slice(page * 100, (page + 1) * 100).map((id2) => itemMap.get(id2)), page * 100);
           get("manual-page").textContent = `${page + 1}/${Math.max(1, Math.ceil(ids.length / 100))} \u9875 \xB7 ${ids.length} \u9996`;
           get("manual-prev").disabled = page === 0;
           get("manual-next").disabled = (page + 1) * 100 >= ids.length;
@@ -3714,12 +3735,12 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
     if (!commands.length) throw new Error("\u6587\u4EF6\u4E2D\u6CA1\u6709\u53EF\u6267\u884C\u7684\u547D\u4EE4");
     return commands;
   }
-  var snapshotCommands = (ids) => ["clear", ...ids.map((id) => `song ${id}`)];
+  var snapshotCommands = (ids) => ["clear", ...ids.map((id2) => `song ${id2}`)];
   var fileText = (commands) => `# ncm-playlist-command: 2
 ${commands.join("\n")}
 `;
   var PlaylistEditorModel = class {
-    constructor(scriptText, { resolveCommand: resolveCommand2, resolveSongItems = async (ids) => ids.map((id) => ({ id })), onSave = async () => {
+    constructor(scriptText, { resolveCommand: resolveCommand2, resolveSongItems = async (ids) => ids.map((id2) => ({ id: id2 })), onSave = async () => {
     } } = {}) {
       this.ids = createSongPlan(parseSongOnlyPlaylistScript(scriptText).map((item) => item.id)).songIds;
       this.initialIds = [...this.ids];
@@ -3746,7 +3767,7 @@ ${commands.join("\n")}
       return buildSongScript(this.ids);
     }
     get selectedIndexes() {
-      return this.ids.flatMap((id, index) => this.selectedIds.has(id) ? [index] : []);
+      return this.ids.flatMap((id2, index) => this.selectedIds.has(id2) ? [index] : []);
     }
     snapshot() {
       return { ids: [...this.ids], commands: [...this.commands], selected: [...this.selectedIds], anchorId: this.anchorId, quality: this.quality };
@@ -3758,18 +3779,18 @@ ${commands.join("\n")}
       this.anchorId = snapshot.anchorId;
       this.quality = snapshot.quality || "";
     }
-    select(id, { toggle = false, range = false } = {}) {
-      if (!this.ids.includes(id)) return;
+    select(id2, { toggle = false, range = false } = {}) {
+      if (!this.ids.includes(id2)) return;
       if (range && this.anchorId && this.ids.includes(this.anchorId)) {
-        const start = this.ids.indexOf(this.anchorId), end = this.ids.indexOf(id);
+        const start = this.ids.indexOf(this.anchorId), end = this.ids.indexOf(id2);
         this.selectedIds = new Set(this.ids.slice(Math.min(start, end), Math.max(start, end) + 1));
       } else if (toggle) {
-        if (this.selectedIds.has(id)) this.selectedIds.delete(id);
-        else this.selectedIds.add(id);
-        this.anchorId = id;
+        if (this.selectedIds.has(id2)) this.selectedIds.delete(id2);
+        else this.selectedIds.add(id2);
+        this.anchorId = id2;
       } else {
-        this.selectedIds = /* @__PURE__ */ new Set([id]);
-        this.anchorId = id;
+        this.selectedIds = /* @__PURE__ */ new Set([id2]);
+        this.anchorId = id2;
       }
     }
     async validate(options = {}) {
@@ -3778,8 +3799,8 @@ ${commands.join("\n")}
       const items = await this.resolveSongItems(ids, { signal, onProgress: this.onProgress });
       checkCancelled(signal);
       const map = new Map(items.map((item) => [String(item.id), item]));
-      if (ids.some((id) => !map.has(id))) throw new Error("\u6B4C\u66F2\u8BE6\u60C5\u4E0D\u5B8C\u6574\uFF0C\u4E0D\u80FD\u786E\u8BA4\u6B64\u5217\u8868");
-      this.items = ids.map((id, index) => ({ ...map.get(id), originalIndex: index }));
+      if (ids.some((id2) => !map.has(id2))) throw new Error("\u6B4C\u66F2\u8BE6\u60C5\u4E0D\u5B8C\u6574\uFF0C\u4E0D\u80FD\u786E\u8BA4\u6B64\u5217\u8868");
+      this.items = ids.map((id2, index) => ({ ...map.get(id2), originalIndex: index }));
       this.error = null;
       return this.items;
     }
@@ -3809,7 +3830,7 @@ ${commands.join("\n")}
     async apply(command, sourceText) {
       if (command.type === "order") {
         const ids = new Set(command.ids);
-        if (command.ids.length !== this.ids.length || ids.size !== this.ids.length || this.ids.some((id) => !ids.has(id))) throw new Error("order \u5FC5\u987B\u5305\u542B\u5F53\u524D\u5217\u8868\u4E2D\u6BCF\u9996\u6B4C\u66F2\u4E14\u4EC5\u4E00\u6B21");
+        if (command.ids.length !== this.ids.length || ids.size !== this.ids.length || this.ids.some((id2) => !ids.has(id2))) throw new Error("order \u5FC5\u987B\u5305\u542B\u5F53\u524D\u5217\u8868\u4E2D\u6BCF\u9996\u6B4C\u66F2\u4E14\u4EC5\u4E00\u6B21");
         this.ids = [...command.ids];
       } else {
         const plan = createSongPlan(this.ids, this.items);
@@ -3819,9 +3840,9 @@ ${commands.join("\n")}
         if (resolved.quality) this.quality = resolved.quality;
         if (resolved.type === "insert" && this.duplicatePolicy === "skip") {
           const seen = new Set(this.ids);
-          const ids = resolved.songIds.filter((id) => {
-            if (seen.has(String(id))) return false;
-            seen.add(String(id));
+          const ids = resolved.songIds.filter((id2) => {
+            if (seen.has(String(id2))) return false;
+            seen.add(String(id2));
             return true;
           });
           if (!ids.length) return;
@@ -3830,12 +3851,12 @@ ${commands.join("\n")}
         const next = applyCommand(plan, resolved, { position: command.position, selectedIndex });
         if (resolved.type === "insert") {
           const at = next.insertedRange.start;
-          this.commands.push(...resolved.songIds.map((id, index) => `song ${id} ${at + index}`));
+          this.commands.push(...resolved.songIds.map((id2, index) => `song ${id2} ${at + index}`));
         } else if (command.type === "sort") {
           this.commands.push(next.songIds.length ? `order ${next.songIds.join(" ")}` : "clear");
         } else this.commands.push(sourceText);
         this.ids = next.songIds;
-        this.selectedIds = new Set([...this.selectedIds].filter((id) => this.ids.includes(id)));
+        this.selectedIds = new Set([...this.selectedIds].filter((id2) => this.ids.includes(id2)));
         if (!this.ids.includes(this.anchorId)) this.anchorId = null;
         return;
       }
@@ -3863,16 +3884,16 @@ ${commands.join("\n")}
                   index--;
                   break;
                 }
-                const id = candidate.command.id;
-                if (seen.has(id)) {
+                const id2 = candidate.command.id;
+                if (seen.has(id2)) {
                   if (this.duplicatePolicy === "skip") continue;
-                  throw new Error(`\u6587\u4EF6\u7B2C ${candidate.line} \u884C\uFF1A\u5B58\u5728\u91CD\u590D\u6B4C\u66F2 ${id}`);
+                  throw new Error(`\u6587\u4EF6\u7B2C ${candidate.line} \u884C\uFF1A\u5B58\u5728\u91CD\u590D\u6B4C\u66F2 ${id2}`);
                 }
-                seen.add(id);
-                appended.push(id);
+                seen.add(id2);
+                appended.push(id2);
               }
               this.ids = [...this.ids, ...appended];
-              this.commands.push(...appended.map((id) => `song ${id}`));
+              this.commands.push(...appended.map((id2) => `song ${id2}`));
             } else await this.apply(entry.command, entry.text);
           } catch (error) {
             throw new Error(`\u6587\u4EF6\u7B2C ${entry.line} \u884C\uFF1A${error.message}`);
@@ -3888,12 +3909,12 @@ ${commands.join("\n")}
       });
     }
     async moveSelected(target) {
-      const selected = this.ids.filter((id) => this.selectedIds.has(id));
+      const selected = this.ids.filter((id2) => this.selectedIds.has(id2));
       if (!selected.length) throw new Error("\u8BF7\u5148\u9009\u62E9\u6B4C\u66F2");
       if (!Number.isSafeInteger(target) || target < 0 || target > this.ids.length) throw new Error("\u76EE\u6807\u4F4D\u7F6E\u8D85\u51FA\u8303\u56F4");
       const anchor = target === 0 ? null : this.ids[target - 1];
       if (this.selectedIds.has(anchor)) throw new Error("\u76EE\u6807\u6B4C\u66F2\u4E0D\u80FD\u662F\u9009\u4E2D\u7684\u6B4C\u66F2");
-      const remaining = this.ids.filter((id) => !this.selectedIds.has(id));
+      const remaining = this.ids.filter((id2) => !this.selectedIds.has(id2));
       const at = anchor === null ? 0 : remaining.indexOf(anchor) + 1;
       const ids = [...remaining.slice(0, at), ...selected, ...remaining.slice(at)];
       await this.execute(`order ${ids.join(" ")}`);
@@ -3903,14 +3924,14 @@ ${commands.join("\n")}
       const command = parseCommandLine(text);
       if (command.type !== "sort") throw new Error("\u8BF7\u9009\u62E9\u6392\u5E8F\u547D\u4EE4");
       await this.transact(async () => {
-        const ids = this.ids.filter((id) => this.selectedIds.has(id));
+        const ids = this.ids.filter((id2) => this.selectedIds.has(id2));
         const plan = createSongPlan(ids, this.items);
         const resolved = await this.resolveCommand(command, plan, { signal: this.controller?.signal, onProgress: this.onProgress });
         checkCancelled(this.controller?.signal);
         if (resolved.quality) this.quality = resolved.quality;
         const sorted = applyCommand(plan, resolved).songIds;
         let index = 0;
-        this.ids = this.ids.map((id) => this.selectedIds.has(id) ? sorted[index++] : id);
+        this.ids = this.ids.map((id2) => this.selectedIds.has(id2) ? sorted[index++] : id2);
         this.commands.push(`order ${this.ids.join(" ")}`);
       });
     }
@@ -4109,7 +4130,7 @@ remove 8 10</pre>
       allowEscapeKey: () => !model.busy && !refreshing && !actionPending && initialized,
       didOpen: () => {
         bindCommandManual();
-        const get = (id) => document.getElementById(id);
+        const get = (id2) => document.getElementById(id2);
         const preview = get("playlist-script-live-preview");
         const input = get("playlist-script-command-input");
         const actionIds = [
@@ -4130,7 +4151,7 @@ remove 8 10</pre>
         ];
         const filtered = () => {
           const map = new Map(model.items.map((item) => [String(item.id), item]));
-          return model.ids.map((id, index) => ({ ...map.get(id), id, index })).filter((item) => !filter || [item.title, item.artist, item.album, item.id].some((text) => String(text || "").toLocaleLowerCase().includes(filter)));
+          return model.ids.map((id2, index) => ({ ...map.get(id2), id: id2, index })).filter((item) => !filter || [item.title, item.artist, item.album, item.id].some((text) => String(text || "").toLocaleLowerCase().includes(filter)));
         };
         render = () => {
           if (model.closed) return;
@@ -4155,7 +4176,7 @@ remove 8 10</pre>
           get("playlist-page-status").textContent = `${page + 1} / ${Math.max(1, Math.ceil(rows.length / pageSize))} \u9875 \xB7 \u5339\u914D ${rows.length} \u9996`;
           get("playlist-prev").disabled = page === 0;
           get("playlist-next").disabled = (page + 1) * pageSize >= rows.length;
-          for (const id of actionIds) get(id).disabled = busy;
+          for (const id2 of actionIds) get(id2).disabled = busy;
           input.disabled = busy;
           get("playlist-undo").disabled = busy || !model.undoStack.length;
           get("playlist-redo").disabled = busy || !model.redoStack.length;
@@ -4207,7 +4228,7 @@ remove 8 10</pre>
             if (!model.closed) input.focus();
           }
         };
-        const bind = (id, action) => get(id).addEventListener("click", () => run(action));
+        const bind = (id2, action) => get(id2).addEventListener("click", () => run(action));
         bind("playlist-script-command-append", async () => {
           await model.execute(input.value);
           input.value = "";
@@ -4254,7 +4275,7 @@ remove 8 10</pre>
             if (actionController.signal.aborted) throw new Error("\u4EFB\u52A1\u5DF2\u53D6\u6D88");
             await model.importFile(`# ncm-playlist-command: 2
 clear
-${ids.map((id) => `song ${id}`).join("\n")}`);
+${ids.map((id2) => `song ${id2}`).join("\n")}`);
             if (!Array.isArray(snapshot)) {
               currentItems = snapshot.items;
               currentCount = ids.length;
@@ -5112,10 +5133,10 @@ ${ids.map((id) => `song ${id}`).join("\n")}`);
     if (backup.pid === null || backup.pid === void 0) return null;
     if (!Array.isArray(backup.songIds)) return null;
     const operation = ORDER_BACKUP_OPERATIONS.has(backup.operation) ? backup.operation : "sort";
-    const songIds = backup.songIds.map((id) => String(id));
+    const songIds = backup.songIds.map((id2) => String(id2));
     const songIdSet = new Set(songIds);
-    const removedSongIds = [...new Set((backup.removedSongIds || []).map((id) => String(id)))].filter((id) => songIdSet.has(id));
-    const addedSongIds = operation === "script" ? [...new Set((backup.addedSongIds || []).map((id) => String(id)))].filter((id) => !songIdSet.has(id)) : [];
+    const removedSongIds = [...new Set((backup.removedSongIds || []).map((id2) => String(id2)))].filter((id2) => songIdSet.has(id2));
+    const addedSongIds = operation === "script" ? [...new Set((backup.addedSongIds || []).map((id2) => String(id2)))].filter((id2) => !songIdSet.has(id2)) : [];
     return {
       pid: String(backup.pid),
       playlistName: typeof backup.playlistName === "string" ? backup.playlistName : "",
@@ -5137,8 +5158,8 @@ ${ids.map((id) => `song ${id}`).join("\n")}`);
             ...record,
             recordId: record.id,
             songIds: record.beforeIds,
-            removedSongIds: record.beforeIds.filter((id) => !record.targetIds.includes(id)),
-            addedSongIds: record.targetIds.filter((id) => !record.beforeIds.includes(id))
+            removedSongIds: record.beforeIds.filter((id2) => !record.targetIds.includes(id2)),
+            addedSongIds: record.targetIds.filter((id2) => !record.beforeIds.includes(id2))
           };
         }
       }
@@ -5165,13 +5186,13 @@ ${ids.map((id) => `song ${id}`).join("\n")}`);
     const source = normalizeSongIds(sourceIds), destination = normalizeSongIds(destinationIds);
     const selected = normalizeSongIds(selectedIds);
     const sourceSet = new Set(source), destinationSet = new Set(destination);
-    if (!selected.length || selected.some((id) => !sourceSet.has(id))) throw new Error("\u8BF7\u9009\u62E9\u6E90\u6B4C\u5355\u4E2D\u5B58\u5728\u7684\u6B4C\u66F2");
-    const duplicates = selected.filter((id) => destinationSet.has(id));
+    if (!selected.length || selected.some((id2) => !sourceSet.has(id2))) throw new Error("\u8BF7\u9009\u62E9\u6E90\u6B4C\u5355\u4E2D\u5B58\u5728\u7684\u6B4C\u66F2");
+    const duplicates = selected.filter((id2) => destinationSet.has(id2));
     if (duplicates.length && existingPolicy === "reject") throw new Error(`\u76EE\u6807\u5DF2\u6709 ${duplicates.length} \u9996\u6240\u9009\u6B4C\u66F2`);
-    const additions = selected.filter((id) => !destinationSet.has(id));
+    const additions = selected.filter((id2) => !destinationSet.has(id2));
     const moved = new Set(mode === "move" ? existingPolicy === "include" ? selected : additions : []);
     return {
-      sourceTarget: source.filter((id) => !moved.has(id)),
+      sourceTarget: source.filter((id2) => !moved.has(id2)),
       destinationTarget: [...destination, ...additions],
       additions,
       duplicates,
@@ -5460,7 +5481,7 @@ ${ids.map((id) => `song ${id}`).join("\n")}`);
       return;
     }
     const removed = new Set(backup.removedSongIds);
-    const expected = [...backup.songIds.filter((id) => !removed.has(id)), ...backup.addedSongIds];
+    const expected = [...backup.songIds.filter((id2) => !removed.has(id2)), ...backup.addedSongIds];
     const current = await readPlaylistSnapshot(pid);
     if (!sameSet(current.ids, expected)) throw new Error("\u5F53\u524D\u6B4C\u5355\u4E0E\u65E7\u7248\u5907\u4EFD\u4E0D\u5339\u914D\uFF0C\u8BF7\u5148\u68C0\u67E5\u6B4C\u66F2\u53D8\u5316");
     const result = await showChangePreview({ title: "\u6062\u590D\u65E7\u7248\u5907\u4EFD", playlistName: current.name, beforeIds: current.ids, targetIds: backup.songIds });
@@ -5482,7 +5503,7 @@ ${ids.map((id) => `song ${id}`).join("\n")}`);
     return `${PLAYLIST_SCRIPT_SETTINGS_PREFIX}${String(pid)}`;
   }
   function normalizeIds(ids) {
-    return Array.isArray(ids) ? ids.map((id) => String(id)) : [];
+    return Array.isArray(ids) ? ids.map((id2) => String(id2)) : [];
   }
   function normalizeSavedScript(pid, value) {
     if (!value || typeof value !== "object" || typeof value.scriptText !== "string") return null;
@@ -5588,7 +5609,7 @@ ${ids.map((id) => `song ${id}`).join("\n")}`);
     if (result.isConfirmed) downloadText(`\u6B4C\u5355-${pid}-\u539F\u59CB\u8349\u7A3F.json`, await exportRawPlaylistScript(pid), "application/json");
   }
   function normalizeIds2(ids) {
-    return ids.map((id) => String(id));
+    return ids.map((id2) => String(id2));
   }
   function showOperationError(title, error) {
     return Swal.fire({
@@ -5646,17 +5667,17 @@ ${ids.map((id) => `song ${id}`).join("\n")}`);
     };
     const resolveScript = (commands2) => resolvePlaylistCommands(commands2, { fetchAlbum });
     const resolveSongItems = async (ids, options = {}) => {
-      const missingIds = [...new Set(ids.map((id) => String(id)))].filter((id) => !songItemsById.has(id));
+      const missingIds = [...new Set(ids.map((id2) => String(id2)))].filter((id2) => !songItemsById.has(id2));
       if (missingIds.length) {
         for (const item of await fetchSongItems(missingIds, options)) {
           songItemsById.set(String(item.id), item);
         }
       }
-      const missingAfterFetch = ids.map((id) => String(id)).filter((id) => !songItemsById.has(id));
+      const missingAfterFetch = ids.map((id2) => String(id2)).filter((id2) => !songItemsById.has(id2));
       if (missingAfterFetch.length) {
         throw new Error(`\u6B4C\u66F2\u8BE6\u60C5\u4E0D\u5B8C\u6574\uFF0C\u7F3A\u5C11\uFF1A${missingAfterFetch.slice(0, 5).join("\u3001")}`);
       }
-      return ids.map((id) => songItemsById.get(String(id)));
+      return ids.map((id2) => songItemsById.get(String(id2)));
     };
     const sortSettingsPromise = Promise.all([
       loadTitleSortConfig(),
@@ -5665,7 +5686,7 @@ ${ids.map((id) => `song ${id}`).join("\n")}`);
       loadHeatSortConfig()
     ]).then(([title, date, artist, heat]) => ({ title, date, artist, heat }));
     const resolveCommandWithCache = async (command, plan, options = {}) => {
-      if (command.type !== "sort") return resolveCommand(command, { fetchAlbum: (id) => fetchAlbum(id, options) });
+      if (command.type !== "sort") return resolveCommand(command, { fetchAlbum: (id2) => fetchAlbum(id2, options) });
       if (!plan || !Array.isArray(plan.songIds)) {
         throw new Error("\u6392\u5E8F\u547D\u4EE4\u7F3A\u5C11\u5F53\u524D\u6267\u884C\u65B9\u6848");
       }
@@ -5892,6 +5913,133 @@ ${backupSaved ? "\u53EF\u4ECE\u5DE5\u5177\u83DC\u5355\u6062\u590D\u5199\u56DE\u5
     await Swal.fire({ icon: "success", title: result.changed ? "\u4F20\u9001\u5B8C\u6210\uFF0C\u5DF2\u6838\u9A8C\u4E24\u4EFD\u6B4C\u5355" : "\u6CA1\u6709\u9700\u8981\u53D8\u66F4\u7684\u6B4C\u66F2", customClass: swalClasses });
   }
 
+  // src/data/exchange.js
+  var id = (value) => typeof value === "string" && /^[1-9]\d*$/.test(value);
+  function assertExchangeAccount(value, accountId) {
+    if (!value || value.version !== 1 || value.accountId !== accountId) throw new Error("\u4EA4\u6362\u6587\u4EF6\u7248\u672C\u6216\u8D26\u53F7\u4E0D\u5339\u914D");
+  }
+  function validateHistoryExchange(value, accountId) {
+    assertExchangeAccount(value, accountId);
+    if (value.format !== "ncm-playlist-exchange" || value.kind !== "history" || !value.histories || typeof value.histories !== "object" || Array.isArray(value.histories)) throw new Error("\u5386\u53F2\u4EA4\u6362\u6587\u4EF6\u683C\u5F0F\u65E0\u6548");
+    const pids = Object.keys(value.histories).sort();
+    if (!pids.length) throw new Error("\u5386\u53F2\u4EA4\u6362\u6587\u4EF6\u4E3A\u7A7A");
+    for (const pid of pids) {
+      if (!id(pid) || !Array.isArray(value.histories[pid])) throw new Error("\u5386\u53F2\u6B4C\u5355 ID \u6216\u5217\u8868\u683C\u5F0F\u65E0\u6548");
+      const names = /* @__PURE__ */ new Set();
+      for (const record of value.histories[pid]) {
+        validateRecord(record);
+        if (record.pid !== pid || names.has(record.id)) throw new Error("\u5386\u53F2\u6B4C\u5355\u4E0D\u5339\u914D\u6216\u7F16\u53F7\u91CD\u590D");
+        names.add(record.id);
+        if (record.transfer) {
+          const t = record.transfer, source = pid === t.sourcePid;
+          if (record.id !== t.id + (source ? ":source" : ":destination")) throw new Error("\u8DE8\u6B4C\u5355\u5386\u53F2\u8BB0\u5F55\u7F16\u53F7\u65E0\u6548");
+          if (!id(t.sourcePid) || !id(t.destinationPid) || !sameOrder(record.beforeIds, source ? t.sourceBefore : t.destinationBefore) || !sameOrder(record.targetIds, source ? t.sourceTarget : t.destinationTarget)) throw new Error("\u8DE8\u6B4C\u5355\u8BB0\u5F55\u4E0E\u4F20\u9001\u5185\u5BB9\u4E0D\u4E00\u81F4");
+          const other = source ? t.destinationPid : t.sourcePid;
+          const mate = value.histories[other]?.find((r) => r.transfer?.id === t.id);
+          if (!mate || !["sourceBefore", "destinationBefore", "sourceTarget", "destinationTarget"].every((key) => sameOrder(mate.transfer[key], t[key])) || mate.transfer.mode !== t.mode || mate.transfer.sourcePid !== t.sourcePid || mate.transfer.destinationPid !== t.destinationPid) {
+            throw new Error("\u8DE8\u6B4C\u5355\u5386\u53F2\u7F3A\u5C11\u5339\u914D\u7684\u914D\u5BF9\u8BB0\u5F55");
+          }
+        }
+      }
+    }
+    return pids;
+  }
+  function isPendingHistory(record) {
+    return record.transferPending || ["pending", "running", "failed", "conflict", "restoring"].includes(record.status);
+  }
+  function assertHistoryMerge(existing, incoming) {
+    if (existing.some(isPendingHistory)) throw new Error("\u672C\u5730\u6709\u672A\u5B8C\u6210\u5386\u53F2\uFF0C\u62D2\u7EDD\u5BFC\u5165\u8986\u76D6");
+    for (const record of incoming) {
+      const duplicate = existing.find((r) => r.id === record.id);
+      if (duplicate && JSON.stringify(duplicate) !== JSON.stringify(record)) throw new Error("\u5386\u53F2\u7F16\u53F7\u51B2\u7A81");
+    }
+  }
+  async function collectHistoryExchange(pid, accountId, list) {
+    const histories = {}, pending = [pid];
+    while (pending.length) {
+      const next = pending.shift();
+      if (histories[next]) continue;
+      histories[next] = await list(next);
+      for (const record of histories[next]) if (record.transfer) pending.push(record.transfer.sourcePid, record.transfer.destinationPid);
+    }
+    return { format: "ncm-playlist-exchange", version: 1, accountId, kind: "history", histories };
+  }
+
+  // src/operations/file-exchange.js
+  async function exchangeFiles(pid) {
+    const account = await fetchAccount();
+    const accountId = String(account.account?.id || account.profile?.userId || "");
+    if (!/^[1-9]\d*$/.test(accountId)) throw new Error("\u8BF7\u5148\u767B\u5F55\u540E\u4EA4\u6362\u6587\u4EF6");
+    const choice = await Swal.fire({
+      title: "\u4E0E CLI \u4EA4\u6362\u6587\u4EF6",
+      input: "select",
+      inputOptions: { settings: "\u5BFC\u51FA\u6392\u5E8F\u8BBE\u7F6E", history: "\u5BFC\u51FA\u64CD\u4F5C\u5386\u53F2\uFF08\u542B\u8DE8\u6B4C\u5355\u914D\u5BF9\u8BB0\u5F55\uFF09", import: "\u5BFC\u5165\u8BBE\u7F6E\u6216\u5386\u53F2 JSON" },
+      inputValue: "settings",
+      showCancelButton: true,
+      confirmButtonText: "\u7EE7\u7EED",
+      customClass: swalClasses
+    });
+    if (!choice.isConfirmed) return;
+    if (choice.value === "settings") {
+      const [title, date, artist, heat] = await Promise.all([loadTitleSortConfig(), loadDateSortSettings(), loadArtistSortSettings(), loadHeatSortConfig()]);
+      downloadText("ncm-playlist-settings.json", JSON.stringify({ format: "ncm-playlist-settings", version: 1, accountId, settings: { title, date, artist, heat } }, null, 2), "application/json");
+      return;
+    }
+    if (choice.value === "history") {
+      const value2 = await collectHistoryExchange(String(pid), accountId, listOperationHistory);
+      validateHistoryExchange(value2, accountId);
+      downloadText("ncm-playlist-history.json", JSON.stringify(value2, null, 2), "application/json");
+      return;
+    }
+    const selection = await Swal.fire({
+      title: "\u9009\u62E9\u4EA4\u6362\u6587\u4EF6",
+      input: "file",
+      inputAttributes: { accept: ".json,application/json" },
+      showCancelButton: true,
+      confirmButtonText: "\u68C0\u67E5\u6587\u4EF6",
+      customClass: swalClasses
+    });
+    if (!selection.isConfirmed || !selection.value) return;
+    const file = selection.value;
+    if (file.size > 50 * 1024 * 1024) throw new Error("\u4EA4\u6362\u6587\u4EF6\u8D85\u8FC7 50 MB\uFF0C\u8BF7\u62C6\u5206\u540E\u5BFC\u5165");
+    const value = JSON.parse(await file.text());
+    assertExchangeAccount(value, accountId);
+    if (value.format === "ncm-playlist-settings") {
+      if (!value.settings || typeof value.settings !== "object") throw new Error("\u6392\u5E8F\u8BBE\u7F6E\u683C\u5F0F\u65E0\u6548");
+      const confirmed = await Swal.fire({
+        title: "\u5BFC\u5165\u6392\u5E8F\u8BBE\u7F6E",
+        text: "\u5C06\u66F4\u65B0\u5F53\u524D\u6D4F\u89C8\u5668\u4E2D\u7684\u6392\u5E8F\u504F\u597D\uFF0C\u4E0D\u4FEE\u6539\u8FDC\u7AEF\u6B4C\u5355\u3002",
+        showCancelButton: true,
+        confirmButtonText: "\u5BFC\u5165",
+        customClass: swalClasses
+      });
+      if (!confirmed.isConfirmed) return;
+      const results = await Promise.all([
+        saveTitleSortConfig(value.settings.title),
+        saveDateSortSettings(value.settings.date),
+        saveArtistSortSettings(value.settings.artist),
+        saveHeatSortConfig(value.settings.heat)
+      ]);
+      if (results.some((result) => !result)) throw new Error("\u90E8\u5206\u6392\u5E8F\u8BBE\u7F6E\u672A\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u540E\u91CD\u65B0\u5BFC\u5165");
+    } else {
+      const pids = validateHistoryExchange(value, accountId);
+      if (!pids.includes(String(pid))) throw new Error("\u6587\u4EF6\u4E0D\u5305\u542B\u5F53\u524D\u6B4C\u5355");
+      const confirmed = await Swal.fire({
+        title: "\u5BFC\u5165\u64CD\u4F5C\u5386\u53F2",
+        text: "\u5C06\u5408\u5E76 " + pids.length + " \u4EFD\u6B4C\u5355\u7684\u672C\u5730\u5386\u53F2\uFF0C\u4E0D\u4FEE\u6539\u8FDC\u7AEF\u6B4C\u5355\u3002\u672A\u5B8C\u6210\u8BB0\u5F55\u4F1A\u963B\u6B62\u540E\u7EED\u65B0\u4EFB\u52A1\u3002",
+        showCancelButton: true,
+        confirmButtonText: "\u5408\u5E76\u5386\u53F2",
+        customClass: swalClasses
+      });
+      if (!confirmed.isConfirmed) return;
+      await withPlaylistLocks(pids, async () => {
+        for (const next of pids) assertHistoryMerge(await listOperationHistory(next), value.histories[next]);
+        for (const next of pids) for (const record of value.histories[next]) await persistOperationRecord(record);
+      });
+    }
+    await Swal.fire({ icon: "success", title: "\u5BFC\u5165\u5B8C\u6210", text: "\u8FDC\u7AEF\u6B4C\u5355\u6CA1\u6709\u6539\u53D8\u3002", customClass: swalClasses });
+  }
+
   // src/ui/menu.js
   var menuActions = [
     ["playlist-script", "\u6B4C\u5355\u7F16\u8F91\u5668", editPlaylistScript],
@@ -5904,7 +6052,8 @@ ${backupSaved ? "\u53EF\u4ECE\u5DE5\u5177\u83DC\u5355\u6062\u590D\u5199\u56DE\u5
     ["restore-last-order", "\u64CD\u4F5C\u5386\u53F2\u4E0E\u6062\u590D", restoreLastOrder],
     ["transfer-playlist", "\u8DE8\u6B4C\u5355\u590D\u5236\uFF0F\u79FB\u52A8", transferSongs],
     ["batch-move", "\u6279\u91CF\u79FB\u52A8\u6B4C\u66F2", batchMoveSongs],
-    ["batch-delete", "\u6279\u91CF\u5220\u9664\u6B4C\u66F2", batchDeleteSongs]
+    ["batch-delete", "\u6279\u91CF\u5220\u9664\u6B4C\u66F2", batchDeleteSongs],
+    ["file-exchange", "\u4E0E CLI \u4EA4\u6362\u6587\u4EF6", exchangeFiles]
   ];
   var activeOperation = false;
   var menuOpen = false;
@@ -5914,12 +6063,12 @@ ${backupSaved ? "\u53EF\u4ECE\u5DE5\u5177\u83DC\u5355\u6062\u590D\u5199\u56DE\u5
     try {
       await Swal.fire({
         title: "\u6B4C\u5355\u6392\u5E8F\u5DE5\u5177",
-        html: `<div class="ncm-sort-menu">${menuActions.map(([id, label]) => `<button id="${id}" class="ncm-sort-menu-button ${id === "batch-delete" ? "ncm-sort-menu-button-danger" : ""}">${label}</button>`).join("")}</div>`,
+        html: `<div class="ncm-sort-menu">${menuActions.map(([id2, label]) => `<button id="${id2}" class="ncm-sort-menu-button ${id2 === "batch-delete" ? "ncm-sort-menu-button-danger" : ""}">${label}</button>`).join("")}</div>`,
         showConfirmButton: false,
         showCloseButton: true,
         customClass: swalClasses,
         didOpen: () => {
-          for (const [id, , action] of menuActions) document.getElementById(id).addEventListener("click", async () => {
+          for (const [id2, , action] of menuActions) document.getElementById(id2).addEventListener("click", async () => {
             if (activeOperation) return;
             activeOperation = true;
             Swal.close();

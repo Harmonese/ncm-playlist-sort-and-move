@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
+import { createEditor } from '../../src/cli/editor.js';
+import { configureRequestClient } from '../../src/ncm/request.js';
 let workflowBundle = '';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -47,7 +49,7 @@ let page;
 let baseUrl;
 
 test.before(async () => {
-  const apiNames = ['fetchPlaylistDetail', 'fetchSongDetailByIds', 'fetchAlbumDetail', 'fetchSongRedCount', 'fetchSongCommentCounts',
+  const apiNames = ['fetchAccount', 'fetchPlaylistDetail', 'fetchSongDetailByIds', 'fetchAlbumDetail', 'fetchSongRedCount', 'fetchSongCommentCounts',
     'addSongsToPlaylist', 'deleteSongsFromPlaylist', 'updatePlaylistOrder'];
   const bundled = await build({ stdin: { contents: `
     import { editPlaylistScript } from './src/operations/playlist-script.js';
@@ -56,10 +58,22 @@ test.before(async () => {
     import { sortByTitle } from './src/operations/sort-by-title.js';
     import { transferSongs } from './src/operations/transfer.js';
     import { batchDeleteSongs } from './src/operations/batch-delete.js';
+    import { exchangeFiles } from './src/operations/file-exchange.js';
     import { playlistWriter } from './src/services/playlist-writer.js';
     import { transferWriter } from './src/services/transfer-writer.js';
+    import * as pinyinPro from 'pinyin-pro';
+    import { toSongItem } from './src/data/song.js';
+    import { createSongPlan, applyCommand, resolveSortConfig } from './src/data/playlist-plan.js';
+    import { parseCommandLine } from './src/data/playlist-script-protocol.js';
+    globalThis.pinyinPro = pinyinPro;
+    globalThis.paritySort = ({songs, command, settings}) => {
+      const items = songs.map(toSongItem);
+      const parsed = parseCommandLine(command);
+      return applyCommand(createSongPlan(items.map(x=>String(x.id)),items),
+        {type:'sort',command:parsed,sortConfig:resolveSortConfig(parsed,settings),items}).songIds;
+    };
     globalThis.writers = { playlistWriter, transferWriter };
-    globalThis.workflow = { sortByPublishDate, editPlaylistScript, restoreLastOrder, sortByTitle, transferSongs, batchDeleteSongs };
+    globalThis.workflow = { sortByPublishDate, editPlaylistScript, restoreLastOrder, sortByTitle, transferSongs, batchDeleteSongs, exchangeFiles };
   `, resolveDir: repositoryRoot }, bundle: true, write: false, format: 'iife', platform: 'browser', plugins: [{ name: 'fake-account-api', setup(builder) {
     builder.onLoad({ filter: /ncm\/api\.js$/ }, () => ({ contents: apiNames.map(name =>
       `export const ${name} = (...args) => globalThis.accountApi.${name}(...args);`).join('\n') }));
@@ -783,3 +797,75 @@ for (const hasDraft of [false, true]) {
     assert.deepEqual(await page.evaluate(() => account.events), []);
   });
 }
+
+test('file exchange exports CLI-compatible settings without remote writes', async () => {
+  await installWorkflow();
+  await page.evaluate(() => runWorkflow('exchangeFiles', '10'));
+  await page.getByText('与 CLI 交换文件', { exact: true }).waitFor();
+  await page.locator('.swal2-select').selectOption('settings');
+  const downloaded = page.waitForEvent('download');
+  await page.locator('.swal2-confirm').click();
+  const download = await downloaded;
+  const stream = await download.createReadStream();
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  assert.equal(data.format, 'ncm-playlist-settings');
+  assert.equal(data.accountId, '42');
+  assert.ok(data.settings.title.categoryOrder.length);
+  assert.deepEqual(await page.evaluate(() => account.events), []);
+});
+
+test('file exchange imports settings and rejects another account', async () => {
+  await installWorkflow();
+  const openImport = async value => {
+    await page.evaluate(() => runWorkflow('exchangeFiles', '10'));
+    await page.getByText('与 CLI 交换文件', { exact: true }).waitFor();
+    await page.locator('.swal2-select').selectOption('import');
+    await page.locator('.swal2-confirm').click();
+    await page.getByText('选择交换文件', { exact: true }).waitFor();
+    await page.locator('input[type=file]').setInputFiles({
+      name: 'settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value))
+    });
+    await page.locator('.swal2-confirm').click();
+  };
+  await openImport({ format:'ncm-playlist-settings',version:1,accountId:'42',
+    settings:{ title:{chineseSort:'unicode'},date:{missingDatePosition:'first'},artist:{},heat:{} } });
+  await page.getByText('导入排序设置', { exact: true }).waitFor();
+  await page.locator('.swal2-confirm').click();
+  await page.getByText('导入完成', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => account.storage['ncm-playlist-sort:title-sort-config'].chineseSort), 'unicode');
+  await page.locator('.swal2-confirm').click();
+  await openImport({ format:'ncm-playlist-settings',version:1,accountId:'99',settings:{} });
+  await page.waitForFunction(() => workflowDone);
+  assert.match(await page.evaluate(() => workflowError), /账号/);
+  assert.deepEqual(await page.evaluate(() => account.events), []);
+});
+
+test('CLI and Chromium produce identical multilingual sorting for shared settings', async () => {
+  await installWorkflow();
+  const songs = [
+    {id:'101',name:'重庆',publishTime:1000,ar:[{id:1,name:'张三'}],al:{id:1,name:'同名'},no:2},
+    {id:'102',name:'北京',publishTime:1000,ar:[{id:1,name:'张三'}],al:{id:1,name:'同名'},no:1},
+    {id:'103',name:'Alpha',publishTime:1000,ar:[{id:2,name:'Same'}],al:{id:2,name:'同名'},no:1},
+    {id:'104',name:'かな',publishTime:0,ar:[{id:3,name:'Same'}],al:{id:3,name:'不明'},no:1},
+    {id:'105',name:'Éclair',publishTime:-1000,ar:[{id:4,name:'Artist'}],al:{id:4,name:'Earlier'},no:1}
+  ].map((s,i)=>({...s,popularity:i,redCount:5-i,commentCount:i*3}));
+  const settings = {title:{chineseSort:'pinyin'},date:{missingDatePosition:'last',sortAlbumsByName:true,sortAlbumTracks:true},
+    artist:{sortArtistsByName:true,sortSameArtistByDate:true},heat:{metric:'popularity',descending:true}};
+  configureRequestClient(async (url,data)=>{
+    if(url==='/api/v3/song/detail')return {code:200,songs:JSON.parse(data.c).map(x=>songs.find(s=>s.id===String(x.id)))};
+    if(url.startsWith('/api/v1/album'))return {code:200,album:{publishTime:0},songs:[]};
+    throw new Error('Unexpected parity endpoint');
+  });
+  try {
+    for(const command of ['sort title','sort date desc album track','sort artist name date','sort heat popularity desc']) {
+      const holder=createEditor(songs.map(s=>s.id),{settings});
+      try {
+        await holder.model.execute(command);
+        const browserIds=await page.evaluate(value=>paritySort(value),{songs,settings,command});
+        assert.deepEqual(holder.model.ids,browserIds,command);
+      } finally {holder.close();}
+    }
+  } finally {configureRequestClient(null);}
+});

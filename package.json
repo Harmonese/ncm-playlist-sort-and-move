@@ -1,6 +1,6 @@
 {
   "name": "ncm-playlist-sort-and-move",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "网易云音乐歌单排序、编排与批量管理用户脚本，支持歌曲/专辑脚本、标题、歌手、发行日期、热度和随机排序",
   "type": "module",
@@ -9,12 +9,25 @@
     "check": "node --check ncm-playlist-sort-and-move.user.js",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node --test test/browser/*.browser.mjs",
-    "verify": "npm run test && npm run test:browser && npm run build && npm run check"
+    "verify": "npm run test && npm run test:browser && npm run build && npm run check",
+    "cli": "node src/cli/main.js"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",
-    "pinyin-pro": "3.29.3",
-    "playwright": "^1.63.0",
     "sweetalert2": "11.26.3"
+  },
+  "dependencies": {
+    "node-forge": "1.4.4",
+    "pinyin-pro": "3.29.3",
+    "playwright": "1.66.0",
+    "proper-lockfile": "4.1.2",
+    "tough-cookie": "6.1.0",
+    "undici": "8.14.1"
+  },
+  "bin": {
+    "ncm-playlist": "src/cli/main.js"
+  },
+  "engines": {
+    "node": ">=22.19.0"
   }
 }

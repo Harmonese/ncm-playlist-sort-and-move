@@ -16,6 +16,7 @@ export function installAccount() {
     return { code: 200 };
   };
   globalThis.accountApi = {
+    fetchAccount: async () => ({ code: 200, account: { id: 42 }, profile: { nickname: "Test" } }),
     fetchPlaylistDetail: async pid => ({ code: 200, playlist: { name: `Playlist ${pid}`,
       trackCount: account.lists[pid].length, trackIds: account.lists[pid].map(id => ({ id })), tracks: account.lists[pid].map(song) } }),
     fetchSongDetailByIds: async ids => ({ code: 200, songs: ids.map(item => song(item.id)) }),

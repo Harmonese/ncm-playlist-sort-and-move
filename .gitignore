@@ -27,3 +27,9 @@ output/
 # Userscript manager backups
 *.bak
 *.tmp
+
+# CLI local credentials (keep data outside the source repository)
+.ncm-playlist/
+credentials.json
+keychain-helper
+keychain-helper-source.json

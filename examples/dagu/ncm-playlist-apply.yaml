@@ -1,0 +1,12 @@
+# Explicitly writes the playlists configured in the task file.
+# Set accountId and playlist-id in the task before use. No automatic retries.
+working_dir: /absolute/path/to/ncm-playlist-sort-and-move
+steps:
+  - name: apply-playlist-task
+    timeout_sec: 600
+    retry_policy:
+      interval_sec: 0
+      limit: 0
+    run: >-
+      /opt/homebrew/bin/node src/cli/main.js run
+      --task examples/tasks/date-sort.json --apply --json

@@ -3,7 +3,7 @@ let counter = 0;
 export async function withMockApi(entry, api) {
   const key = `testApi${++counter}`;
   globalThis[key] = api;
-  const names = ['fetchPlaylistDetail', 'fetchSongDetailByIds', 'fetchAlbumDetail', 'fetchSongRedCount',
+  const names = ['fetchAccount', 'fetchPlaylistDetail', 'fetchSongDetailByIds', 'fetchAlbumDetail', 'fetchSongRedCount',
     'fetchSongCommentCounts', 'addSongsToPlaylist', 'deleteSongsFromPlaylist', 'updatePlaylistOrder'];
   const result = await build({ entryPoints: [entry], bundle: true, write: false, platform: 'node', format: 'esm',
     plugins: [{ name: 'api-fixture', setup(builder) {

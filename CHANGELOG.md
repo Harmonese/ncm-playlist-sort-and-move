@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-11
+
+### Added
+
+- Added the ncm-playlist CLI with browser-assisted login, macOS Keychain credentials and background API requests.
+- Added explicit sort/edit commands, persistent drafts and undo/redo, reviewed plans, transfer and recovery commands, and Dagu examples.
+- Added account-scoped file storage, process locks, dynamic task files, machine-readable output and documented exit codes.
+- Added versioned settings/history exchange between the GUI and CLI, preserving paired transfer records.
+- Added CLI integration tests and Chromium/CLI multilingual sort parity checks.
+
+### Changed
+
+- Shared endpoint definitions, encryption injection, editing and write/recovery policies between browser and CLI entry points.
+- Fixed the base text collation locale to English for reproducible GUI/CLI ordering; dedicated Han stroke and pinyin rules remain in place.
+
 ## [1.0.0] - 2026-09-06
 
 ### Added

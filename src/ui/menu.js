@@ -9,6 +9,7 @@ import { batchDeleteSongs } from '../operations/batch-delete.js';
 import { restoreLastOrder } from '../operations/restore-order.js';
 import { editPlaylistScript } from '../operations/playlist-script.js';
 import { transferSongs } from '../operations/transfer.js';
+import { exchangeFiles } from '../operations/file-exchange.js';
 import { swalClasses } from './styles.js';
 
 export const menuActions = [
@@ -22,7 +23,8 @@ export const menuActions = [
   ['restore-last-order', '操作历史与恢复', restoreLastOrder],
   ['transfer-playlist', '跨歌单复制／移动', transferSongs],
   ['batch-move', '批量移动歌曲', batchMoveSongs],
-  ['batch-delete', '批量删除歌曲', batchDeleteSongs]
+  ['batch-delete', '批量删除歌曲', batchDeleteSongs],
+  ['file-exchange', '与 CLI 交换文件', exchangeFiles]
 ];
 let activeOperation = false;
 let menuOpen = false;
