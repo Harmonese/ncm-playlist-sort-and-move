@@ -6,6 +6,7 @@ export function createNcmApi(post) {
     fetchUserPlaylists: (uid, options) => read('/api/user/playlist', { uid, limit: 1000, offset: 0 }, options),
     fetchPlaylistDetail: (pid, options) => read('/api/v6/playlist/detail', { id: pid, n: 100000, s: 8 }, options),
     fetchSongDetailByIds: (ids, options) => read('/api/v3/song/detail', { c: JSON.stringify(ids) }, options),
+    fetchCloudSongsByIds: (songIds, options) => read('/api/v1/cloud/get/byids', { songIds }, options),
     updatePlaylistOrder: (pid, ids, options) => post('/api/playlist/manipulate/tracks', { pid, trackIds: JSON.stringify(ids), op: 'update' }, options),
     deleteSongsFromPlaylist: (pid, ids, options) => post('/api/playlist/manipulate/tracks', { pid, trackIds: JSON.stringify(ids), op: 'del' }, options),
     addSongsToPlaylist: (pid, ids, options) => post('/api/playlist/manipulate/tracks', { pid, trackIds: JSON.stringify(ids), op: 'add' }, options),
