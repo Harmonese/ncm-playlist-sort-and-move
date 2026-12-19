@@ -12,6 +12,17 @@ export function getPlaylistTrackIds(playlist) {
   return (playlist?.tracks || []).map(song => song.id);
 }
 
+// trackCount only counts the catalog songs NetEase considers part of the
+// playlist. Cloud-drive uploads can appear in trackIds (and in the rendered
+// track list) without being included in trackCount, so trackIds.length may
+// legitimately be larger. Only a short index means songs are missing.
+export function assertPlaylistIndexComplete(trackCount, ids) {
+  const count = Number(trackCount);
+  if (!Number.isSafeInteger(count) || count < 0 || ids.length < count) {
+    throw new Error(`歌单歌曲索引不完整：应有 ${trackCount} 首，实际获取 ${ids.length} 首`);
+  }
+}
+
 export function assertCompleteSongItems(originalSongIds, items) {
   const expectedIds = originalSongIds.map(id => String(id));
   const actualIds = items.map(item => String(item.id));
@@ -41,18 +52,13 @@ export async function getAllSongs(pid, options = {}) {
   const pl = detail.playlist;
   if (!pl) throw new Error('歌单详情格式不正确');
   const originalSongIds = normalizeSongIds(getPlaylistTrackIds(pl));
-  const trackCount = Number(pl.trackCount);
-  if (!Number.isSafeInteger(trackCount) || trackCount !== originalSongIds.length) {
-    throw new Error(
-      `歌单歌曲索引不完整：应有 ${trackCount} 首，实际获取 ${originalSongIds.length} 首`
-    );
-  }
+  assertPlaylistIndexComplete(pl.trackCount, originalSongIds);
   const originalIndexById = new Map(
     originalSongIds.map((id, index) => [String(id), index])
   );
   const items = [];
 
-  if (pl.trackCount > (pl.tracks?.length || 0) && originalSongIds.length) {
+  if (originalSongIds.length > (pl.tracks?.length || 0)) {
     items.push(...await fetchSongItems(originalSongIds, options));
   } else {
     for (const [index, song] of (pl.tracks || []).entries()) {
